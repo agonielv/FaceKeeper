@@ -1,4 +1,5 @@
 """Local face detection. Coordinates always refer to the EXIF-oriented original."""
+
 import hashlib
 import math
 import os
@@ -23,8 +24,10 @@ else:
 cv2.setNumThreads(1)
 MODEL_SHA256 = "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4"
 MODEL_SIZE = 232589
-MODEL_URL = ("https://raw.githubusercontent.com/ShiqiYu/YuNet.train/"
-             "3e238d4f3653cfcc0e17ec8f744146a845967a00/onnx/yunet_s_640_640.onnx")
+MODEL_URL = (
+    "https://raw.githubusercontent.com/ShiqiYu/YuNet.train/"
+    "3e238d4f3653cfcc0e17ec8f744146a845967a00/onnx/yunet_s_640_640.onnx"
+)
 BUNDLED = Path(__file__).resolve().parent / "models" / "yunet.onnx"
 _local = threading.local()
 _gpu_failed = threading.Event()
@@ -84,20 +87,29 @@ def _gpu():
     if _gpu_failed.is_set():
         return False
     try:
-        return (cv2.ocl.useOpenCL()
-                and cv2.ocl.Device_getDefault().type() & cv2.ocl.Device_TYPE_GPU
-                and cv2.dnn.DNN_TARGET_OPENCL in
-                cv2.dnn.getAvailableTargets(cv2.dnn.DNN_BACKEND_OPENCV))
+        return (
+            cv2.ocl.useOpenCL()
+            and cv2.ocl.Device_getDefault().type() & cv2.ocl.Device_TYPE_GPU
+            and cv2.dnn.DNN_TARGET_OPENCL in cv2.dnn.getAvailableTargets(cv2.dnn.DNN_BACKEND_OPENCV)
+        )
     except cv2.error:
         return False
 
 
 def model_info():
     path, data = _model()
-    return dict(name="YuNet", version="2023mar", size=MODEL_SIZE,
-                ready=bool(data), path=str(path), license="MIT", sha256=MODEL_SHA256,
-                url=MODEL_URL, auxiliary="OpenCV Haar 正脸与侧脸",
-                device="OpenCL GPU" if _gpu() else "CPU")
+    return dict(
+        name="YuNet",
+        version="2023mar",
+        size=MODEL_SIZE,
+        ready=bool(data),
+        path=str(path),
+        license="MIT",
+        sha256=MODEL_SHA256,
+        url=MODEL_URL,
+        auxiliary="OpenCV Haar 正脸与侧脸",
+        device="OpenCL GPU" if _gpu() else "CPU",
+    )
 
 
 def _infer(frame, model, review, gpu):
@@ -107,8 +119,16 @@ def _infer(frame, model, review, gpu):
             target = cv2.dnn.DNN_TARGET_OPENCL if gpu else cv2.dnn.DNN_TARGET_CPU
             # Use the memory overload to avoid code-page dependent Windows paths.
             _local.net = cv2.FaceDetectorYN.create(
-                "onnx", bytearray(model), bytearray(), size, review, .3, 1000,
-                cv2.dnn.DNN_BACKEND_OPENCV, target)
+                "onnx",
+                bytearray(model),
+                bytearray(),
+                size,
+                review,
+                0.3,
+                1000,
+                cv2.dnn.DNN_BACKEND_OPENCV,
+                target,
+            )
             _local.gpu = gpu
         _local.net.setInputSize(size)
         _local.net.setScoreThreshold(review)
@@ -127,8 +147,9 @@ def _auxiliary(frame):
         classifiers = []
         for name in ("frontalface_default", "profileface"):
             xml = Path(cv2.data.haarcascades) / f"haarcascade_{name}.xml"
-            storage = cv2.FileStorage(xml.read_text(encoding="utf8"),
-                                      cv2.FILE_STORAGE_MEMORY | cv2.FILE_STORAGE_READ)
+            storage = cv2.FileStorage(
+                xml.read_text(encoding="utf8"), cv2.FILE_STORAGE_MEMORY | cv2.FILE_STORAGE_READ
+            )
             classifier = cv2.CascadeClassifier()
             if not classifier.read(storage.getFirstTopLevelNode()):
                 raise RuntimeError("辅助检测器读取失败")
@@ -143,17 +164,19 @@ def _auxiliary(frame):
 
 def _regions(image, scales, tiles):
     width, height = image.size
-    for side in ([640, 1280] if scales else [640]):
+    for side in [640, 1280] if scales else [640]:
         scale = min(3.0, side / max(width, height))
         size = max(1, round(width * scale)), max(1, round(height * scale))
         pixels = image.resize(size, Image.Resampling.BILINEAR).convert("RGB")
         yield cv2.cvtColor(np.asarray(pixels), cv2.COLOR_RGB2BGR), (0, 0, width, height)
     if tiles and max(image.size) > 1200:
+
         def starts(length):
             # Evenly distribute tiles with at least 20% overlap.
             last = max(length - 960, 0)
             count = max(1, math.ceil(last / 768))
             return [round(i * last / count) for i in range(count + 1)] if last else [0]
+
         for y in starts(height):
             for x in starts(width):
                 box = x, y, min(x + 960, width), min(y + 960, height)
@@ -176,10 +199,15 @@ def _boxes(rows, frame, turns, region, size):
         w = min(1, x + w) - max(0, x)
         h = min(1, y + h) - max(0, y)
         if w > 0 and h > 0:
-            mapped.append([(left + max(0, x) * (right - left)) / size[0],
-                           (top + max(0, y) * (bottom - top)) / size[1],
-                           w * (right - left) / size[0], h * (bottom - top) / size[1],
-                           float(row[-1])])
+            mapped.append(
+                [
+                    (left + max(0, x) * (right - left)) / size[0],
+                    (top + max(0, y) * (bottom - top)) / size[1],
+                    w * (right - left) / size[0],
+                    h * (bottom - top) / size[1],
+                    float(row[-1]),
+                ]
+            )
     return mapped
 
 
@@ -201,8 +229,8 @@ def _scan(image, options):
         scales = options.get("scales", True)
         tiles = options.get("tiles", True)
         auxiliary = options.get("auxiliary", False)
-    threshold = float(options.get("threshold", .72))
-    review = min(float(options.get("review", .35)), threshold)
+    threshold = float(options.get("threshold", 0.72))
+    review = min(float(options.get("review", 0.35)), threshold)
     if not (0 < review <= threshold <= 1):
         raise ValueError("人脸检测阈值必须在 0 到 1 之间")
     # Quick runs one network. In other modes YuNet double-checks uncertain
@@ -221,7 +249,7 @@ def _scan(image, options):
         if use_yunet:
             yield _infer(frame, model, review, gpu and not _gpu_failed.is_set())
 
-    best = dict(status="none", score=0., boxes=[], error="")
+    best = dict(status="none", score=0.0, boxes=[], error="")
     for index, (base, region) in enumerate(_regions(image, scales, tiles)):
         for turns in range(4 if rotate else 1):
             frame = np.ascontiguousarray(np.rot90(base, turns)) if turns else base
@@ -258,6 +286,6 @@ def detect(path, options=None):
                     result["status"] = "maybe"
             return result
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
-        return dict(status="error", score=0., boxes=[], error=f"图片读取失败：{exc}")
+        return dict(status="error", score=0.0, boxes=[], error=f"图片读取失败：{exc}")
     except Exception as exc:
-        return dict(status="error", score=0., boxes=[], error=f"检测失败：{exc}")
+        return dict(status="error", score=0.0, boxes=[], error=f"检测失败：{exc}")

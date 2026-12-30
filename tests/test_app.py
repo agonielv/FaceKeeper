@@ -1,13 +1,14 @@
 """Exercise the actual desktop HTTP boundary with real photos and a private library."""
+
+import json
+import time
 from http.client import HTTPConnection
 from io import BytesIO
-import json
 from pathlib import Path
 from threading import Thread
-import time
 
-from PIL import Image
 import pytest
+from PIL import Image
 
 from facekeeper.app import App
 from facekeeper.server import Server
@@ -17,7 +18,7 @@ from facekeeper.server import Server
 def server(tmp_path):
     app = App(tmp_path / "library")
     with Server(app) as http:
-        worker = Thread(target=http.serve_forever, args=(.02,))
+        worker = Thread(target=http.serve_forever, args=(0.02,))
         worker.start()
         try:
             yield http
@@ -49,7 +50,7 @@ def wait(server, scanning=False):
         if state["state"] == "done":
             return state
         assert state["state"] in ("running", "indexing"), state
-        time.sleep(.03)
+        time.sleep(0.03)
     pytest.fail("Background operation timed out")
 
 
@@ -72,8 +73,11 @@ def test_scan_preview_rename_move_and_undo(server, tmp_path):
     jpg = blank.read_bytes()
     bad = folder / "坏图.jpg"
     bad.write_bytes(b"corrupt")
-    task = request(server, "create", {"roots": [str(root)], "excludes": [],
-                                     "options": {"mode": "quick", "engine": "yunet"}})
+    task = request(
+        server,
+        "create",
+        {"roots": [str(root)], "excludes": [], "options": {"mode": "quick", "engine": "yunet"}},
+    )
     state = wait(server, scanning=True)
     assert (state["face"], state["none"], state["error"]) == (1, 1, 1)
     face = request(server, "items", {"task": task, "status": "face", "page": 1})["items"][0]
@@ -88,8 +92,12 @@ def test_scan_preview_rename_move_and_undo(server, tmp_path):
 
     request(server, "prepare", {"action": "move", "task": task, "dest": str(folder)}, 400)
     cases = [
-        ({"action": "rename", "nickname": "", "start": 1, "digits": 4},
-         portrait, folder / "昵称_0001.png", original),
+        (
+            {"action": "rename", "nickname": "", "start": 1, "digits": 4},
+            portrait,
+            folder / "昵称_0001.png",
+            original,
+        ),
         ({"action": "move", "dest": str(output)}, blank, output / blank.relative_to(tmp_path), jpg),
     ]
     for params, src, dst, contents in cases:
@@ -117,9 +125,18 @@ def test_folder_numbering_skips_post_preview_changes(server, tmp_path):
     for path in (first, last):
         Image.new("RGB", (24, 24), "blue").save(path)
     original = first.read_bytes()
-    plan = request(server, "prepare", {"action": "rename", "folderMode": True,
-                                       "folder": str(folder), "nickname": "新昵称",
-                                       "start": 7, "digits": 3})
+    plan = request(
+        server,
+        "prepare",
+        {
+            "action": "rename",
+            "folderMode": True,
+            "folder": str(folder),
+            "nickname": "新昵称",
+            "start": 7,
+            "digits": 3,
+        },
+    )
     assert plan["count"] == 2
     last.write_bytes(b"replaced after preview")
     request(server, "commit", {"token": plan["token"]})

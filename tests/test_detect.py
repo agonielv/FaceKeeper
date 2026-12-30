@@ -1,4 +1,5 @@
 """All detection tests actually run YuNet against real pixels."""
+
 import os
 from pathlib import Path
 
@@ -6,7 +7,6 @@ import pytest
 from PIL import Image
 
 from facekeeper.detect import detect, import_model, model_info
-
 
 PORTRAIT = Path(__file__).parent / "fixtures" / "astronaut.png"
 
@@ -23,8 +23,9 @@ def test_rotation_and_box_mapping(tmp_path, angle):
     x, y = 323 / 820, 133 / 576
     for _ in range(angle // 90):
         x, y = y, 1 - x
-    assert any(bx < x < bx + w and by < y < by + h and s > 0.7
-               for bx, by, w, h, s in result["boxes"]), result
+    assert any(bx < x < bx + w and by < y < by + h and s > 0.7 for bx, by, w, h, s in result["boxes"]), (
+        result
+    )
     assert path.read_bytes() == original
 
 
@@ -36,7 +37,7 @@ def test_exif_and_low_confidence(tmp_path):
     result = detect(path, {"mode": "quick", "threshold": 0.995})
     assert result["status"] == "maybe", result
     x, y, w, h, _ = result["boxes"][0]
-    assert x < .43 < x + w and y < .23 < y + h
+    assert x < 0.43 < x + w and y < 0.23 < y + h
 
 
 def test_tiny_face_tiling(tmp_path):
@@ -46,7 +47,7 @@ def test_tiny_face_tiling(tmp_path):
     image.save(path, lossless=True)
     result = detect(path, {"mode": "fine"})
     assert result["status"] in ("face", "maybe"), result
-    assert any(x < .624 < x + w and y < .621 < y + h for x, y, w, h, _ in result["boxes"])
+    assert any(x < 0.624 < x + w and y < 0.621 < y + h for x, y, w, h, _ in result["boxes"])
 
 
 def test_no_face_and_corrupt(tmp_path):
@@ -96,6 +97,7 @@ def test_multiframe_never_no_face_from_first_frame(tmp_path):
         black.save(path, save_all=True, append_images=[portrait])
     assert detect(path, {"mode": "quick"})["status"] == "maybe"
 
+
 @pytest.mark.skipif(not os.getenv("SCRFD_TEST_MODEL"), reason="需自行提供有权使用的 SCRFD 模型")
 def test_scrfd_with_yunet_recheck(tmp_path, monkeypatch):
     from facekeeper import scrfd
@@ -104,4 +106,4 @@ def test_scrfd_with_yunet_recheck(tmp_path, monkeypatch):
     scrfd.import_model(os.environ["SCRFD_TEST_MODEL"])
     result = detect(PORTRAIT, {"mode": "standard", "engine": "scrfd"})
     assert result["status"] == "face", result
-    assert any(x < .43 < x + w and y < .23 < y + h for x, y, w, h, _ in result["boxes"])
+    assert any(x < 0.43 < x + w and y < 0.23 < y + h for x, y, w, h, _ in result["boxes"])

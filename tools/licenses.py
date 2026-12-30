@@ -1,8 +1,9 @@
 """Retain wheel license files, including third-party notices, in the portable build."""
+
 import importlib.metadata
-from pathlib import Path
-import sys
 import shutil
+import sys
+from pathlib import Path
 
 target = Path(sys.argv[1]) / "licenses"
 target.mkdir(exist_ok=True)

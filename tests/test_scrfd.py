@@ -1,4 +1,5 @@
 """Optional local test. No model is downloaded or redistributed."""
+
 import os
 from pathlib import Path
 
@@ -30,12 +31,11 @@ def test_verified_inference(tmp_path, monkeypatch):
     assert scrfd.detect(padded) == []
     padded[15:527, 120:632] = frame
     boxes = scrfd.detect(padded)
-    assert any(x < 343 < x + w and y < 132 < y + h and score > .7
-               for x, y, w, h, score in boxes)
+    assert any(x < 343 < x + w and y < 132 < y + h and score > 0.7 for x, y, w, h, score in boxes)
     # Regression: 640-square portrait confidence measured with the reference
     # ONNX Runtime CPU provider. Some DNN backends lose faces on this graph.
     square = cv2.resize(frame, (640, 640))
-    assert scrfd.detect(square)[0][4] == pytest.approx(.83043, abs=.015)
+    assert scrfd.detect(square)[0][4] == pytest.approx(0.83043, abs=0.015)
     Path(scrfd.info()["path"]).write_bytes(b"tampered")
     assert not scrfd.info()["ready"]
     with pytest.raises(RuntimeError):

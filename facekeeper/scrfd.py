@@ -5,6 +5,7 @@ https://api.github.com/repos/deepinsight/insightface/releases/tags/model-zoo
 The ONNX digest is the SHA-256 of det_10g.onnx in that verified archive.
 Model terms: https://github.com/deepinsight/insightface/tree/master/model_zoo
 """
+
 import hashlib
 import os
 import tempfile
@@ -17,14 +18,12 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-
 URL = "https://github.com/deepinsight/insightface/releases/download/model-zoo/buffalo_l.zip"
 ARCHIVE_SIZE = 288621354
 ARCHIVE_SHA256 = "80ffe37d8a5940d59a7384c201a2a38d4741f2f3c51eef46ebb28218a7b0ca2f"
 FILENAME = "det_10g.onnx"
 MODEL_SIZE = 16923827
 MODEL_SHA256 = "5838f7fe053675b1c7a08b633df49e7af5495cee0493c7dcf6697200b85b5b91"
-
 
 
 def _path():
@@ -51,9 +50,16 @@ def _model():
 
 
 def info():
-    return dict(name="SCRFD-10G", ready=bool(_model()), path=str(_path()),
-                size=MODEL_SIZE, sha256=MODEL_SHA256, url=URL, device="CPU",
-                license="InsightFace 权重仅限非商业研究，其他用途需另获许可")
+    return dict(
+        name="SCRFD-10G",
+        ready=bool(_model()),
+        path=str(_path()),
+        size=MODEL_SIZE,
+        sha256=MODEL_SHA256,
+        url=URL,
+        device="CPU",
+        license="InsightFace 权重仅限非商业研究，其他用途需另获许可",
+    )
 
 
 def import_model(path):
@@ -101,6 +107,7 @@ def download_model():
 def _session(data):
     # CPU sessions can be shared across scan workers. Avoid per-worker thread pools.
     import onnxruntime as ort
+
     ort.disable_telemetry_events()
     options = ort.SessionOptions()
     options.intra_op_num_threads = 1
@@ -110,7 +117,7 @@ def _session(data):
     return ort.InferenceSession(data, sess_options=options, providers=["CPUExecutionProvider"])
 
 
-def detect(frame, threshold=.25):
+def detect(frame, threshold=0.25):
     """One pass on BGR pixels, returning (left, top, width, height, score) tuples."""
     data = _model()
     if not data:
@@ -120,8 +127,7 @@ def detect(frame, threshold=.25):
     padded = cv2.copyMakeBorder(frame, 0, -h % 32, 0, -w % 32, cv2.BORDER_CONSTANT)
     blob = cv2.dnn.blobFromImage(padded, 1 / 128, mean=(127.5,) * 3, swapRB=True)
     # Score / distance heads at strides 8, 16 and 32. Ignore the landmark heads.
-    outputs = net.run(["448", "451", "471", "474", "494", "497"],
-                      {net.get_inputs()[0].name: blob})
+    outputs = net.run(["448", "451", "471", "474", "494", "497"], {net.get_inputs()[0].name: blob})
     boxes, scores = [], []
     for i, stride in enumerate((8, 16, 32)):
         confidence = outputs[i * 2].ravel()
@@ -130,10 +136,10 @@ def detect(frame, threshold=.25):
             # Two anchors per cell. Distances are expressed in units of stride.
             row, col = divmod(int(idx) // 2, padded.shape[1] // stride)
             left, top, right, bottom = map(float, offsets[idx] * stride)
-            x, y = max(0., col * stride - left), max(0., row * stride - top)
+            x, y = max(0.0, col * stride - left), max(0.0, row * stride - top)
             bw, bh = min(w, col * stride + right) - x, min(h, row * stride + bottom) - y
             if bw > 0 and bh > 0:
                 boxes.append([x, y, bw, bh])
                 scores.append(float(confidence[idx]))
-    keep = cv2.dnn.NMSBoxes(boxes, scores, 0., .4)
+    keep = cv2.dnn.NMSBoxes(boxes, scores, 0.0, 0.4)
     return [(*boxes[i], scores[i]) for i in keep]

@@ -1,20 +1,32 @@
 """Persistent background scans. A checkpoint includes both results and task counters."""
 
 import csv
+import json
+import os
+import sqlite3
+import stat
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from datetime import datetime
 from itertools import islice
-import json
-import os
-import sqlite3
-import stat
 from threading import Event, RLock, Thread, current_thread
 from time import monotonic
 
-EXTENSIONS = (".jpg", ".jpeg", ".jpe", ".jfif", ".png", ".webp", ".bmp",
-              ".tif", ".tiff", ".avif", ".heic", ".heif")
+EXTENSIONS = (
+    ".jpg",
+    ".jpeg",
+    ".jpe",
+    ".jfif",
+    ".png",
+    ".webp",
+    ".bmp",
+    ".tif",
+    ".tiff",
+    ".avif",
+    ".heic",
+    ".heif",
+)
 LABELS = {"face": "有脸", "none": "无脸", "maybe": "待确认", "error": "异常"}
 FIELDS = "id,path,root,size,mtime_ns,status,score,boxes,error,manual,cached"
 ACTIVE = ("running", "indexing")
@@ -61,8 +73,9 @@ def _walk(roots, excludes, cancel, on_error):
                                 continue
                             if entry.is_dir(follow_symlinks=False):
                                 pending.append(entry.path)
-                            elif (os.path.splitext(entry.name)[1].lower() in EXTENSIONS
-                                  and entry.is_file(follow_symlinks=False)):
+                            elif os.path.splitext(entry.name)[1].lower() in EXTENSIONS and entry.is_file(
+                                follow_symlinks=False
+                            ):
                                 yield entry.path, root
                         except OSError as exc:
                             on_error(exc)
@@ -81,6 +94,7 @@ def _snapshot(path):
 
 def _recognize(path, options, previous):
     from .detect import detect
+
     snapshot = (0, 0, 0)
     try:
         snapshot = _snapshot(path)
@@ -89,8 +103,14 @@ def _recognize(path, options, previous):
         result = detect(path, options)
         if _snapshot(path) != snapshot:
             raise ValueError("识别期间图片被修改，请重新识别")
-        return (*snapshot, result["status"], result["score"],
-                json.dumps(result["boxes"]), result.get("error") or "", 0)
+        return (
+            *snapshot,
+            result["status"],
+            result["score"],
+            json.dumps(result["boxes"]),
+            result.get("error") or "",
+            0,
+        )
     except Exception as exc:
         return (*snapshot, "error", 0, "[]", str(exc), 0)
 
@@ -148,11 +168,17 @@ class Tasks:
         options["workers"] = min(8, max(1, int(options.get("workers", 2))))
         with self.lock:
             with self._db() as db:
-                job = db.execute("""
+                job = db.execute(
+                    """
                     INSERT INTO tasks(roots,excludes,options,state,created)
-                    VALUES(?,?,?,'indexing',?)""", (
-                    json.dumps(roots), json.dumps(excludes), json.dumps(options),
-                    datetime.now().strftime("%Y-%m-%d %H:%M:%S"))).lastrowid
+                    VALUES(?,?,?,'indexing',?)""",
+                    (
+                        json.dumps(roots),
+                        json.dumps(excludes),
+                        json.dumps(options),
+                        datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                    ),
+                ).lastrowid
             self._start(job)
         return job
 
@@ -208,9 +234,11 @@ class Tasks:
         warning = row["message"] if row["indexed"] else ""
         try:
             if not row["indexed"]:
+
                 def record(exc):
                     nonlocal warning
                     warning = f"部分目录或文件无法读取，最近一次错误：{exc}"
+
                 exclusions = [os.path.normcase(s) for s in json.loads(row["excludes"])]
                 stream = _walk(json.loads(row["roots"]), exclusions, cancel, record)
                 for group in _chunks(stream, 256):
@@ -220,16 +248,22 @@ class Tasks:
                         with self._db() as db:
                             inserted = db.executemany(
                                 "INSERT OR IGNORE INTO photos(task,path,root) VALUES(?,?,?)",
-                                ((job, path, root) for path, root in group)).rowcount
-                            db.execute("""UPDATE tasks SET total=total+?, elapsed=?, current=?
+                                ((job, path, root) for path, root in group),
+                            ).rowcount
+                            db.execute(
+                                """UPDATE tasks SET total=total+?, elapsed=?, current=?
                                           WHERE id=?""",
-                                       (inserted, monotonic() - start, group[-1][0], job))
+                                (inserted, monotonic() - start, group[-1][0], job),
+                            )
                 with self.lock:
                     if cancel.is_set():
                         return
                     with self._db() as db:
-                        db.execute("""UPDATE tasks SET indexed=1,state='running',message=?
-                                      WHERE id=?""", (warning, job))
+                        db.execute(
+                            """UPDATE tasks SET indexed=1,state='running',message=?
+                                      WHERE id=?""",
+                            (warning, job),
+                        )
             self._scan(job, cancel, json.loads(row["options"]), start)
             state = "done"
         except Exception as exc:
@@ -238,8 +272,10 @@ class Tasks:
         with self.lock:
             if not cancel.is_set():
                 with self._db() as db:
-                    db.execute("UPDATE tasks SET state=?,current='',elapsed=?,message=? WHERE id=?",
-                               (state, monotonic() - start, warning, job))
+                    db.execute(
+                        "UPDATE tasks SET state=?,current='',elapsed=?,message=? WHERE id=?",
+                        (state, monotonic() - start, warning, job),
+                    )
                 self.live.pop(job, None)
 
     def _scan(self, job, cancel, options, start):
@@ -247,11 +283,14 @@ class Tasks:
 
         if options.get("engine", "auto") == "auto":
             options["engine"] = "scrfd" if scrfd.info()["ready"] else "yunet"
-        config = json.dumps({
-            "version": 1,
-            "models": [detect.MODEL_SHA256, scrfd.MODEL_SHA256],
-            "options": {k: v for k, v in options.items() if k not in ("workers", "device")},
-        }, sort_keys=True)
+        config = json.dumps(
+            {
+                "version": 1,
+                "models": [detect.MODEL_SHA256, scrfd.MODEL_SHA256],
+                "options": {k: v for k, v in options.items() if k not in ("workers", "device")},
+            },
+            sort_keys=True,
+        )
         workers = options["workers"]
         with ThreadPoolExecutor(max_workers=workers) as pool:
             while not cancel.is_set():
@@ -259,12 +298,15 @@ class Tasks:
                     if cancel.is_set():
                         return
                     with self._db() as db:
-                        rows = db.execute("""
+                        rows = db.execute(
+                            """
                             SELECT p.id,p.path,c.size,c.mtime_ns,c.ctime_ns,c.status,c.score,c.boxes
                             FROM photos p LEFT JOIN recognition_cache c
                             ON c.path=p.path AND c.config=? AND p.retry=0
                             WHERE p.task=? AND p.status='pending' ORDER BY p.id LIMIT 128
-                        """, (config, job)).fetchall()
+                        """,
+                            (config, job),
+                        ).fetchall()
                         if not rows:
                             return
                         db.execute("UPDATE tasks SET current=? WHERE id=?", (rows[0][1], job))
@@ -281,18 +323,33 @@ class Tasks:
                         with self._db() as db:
                             for row, result in completed:
                                 size, mtime, ctime, status, score, boxes, err, hit = result
-                                db.execute("""UPDATE photos SET size=?,mtime_ns=?,status=?,score=?,
+                                db.execute(
+                                    """UPDATE photos SET size=?,mtime_ns=?,status=?,score=?,
                                     boxes=?,error=?,cached=?,retry=0 WHERE id=?""",
-                                    (size, mtime, status, score, boxes, err, hit, row[0]))
+                                    (size, mtime, status, score, boxes, err, hit, row[0]),
+                                )
                                 if not hit and status != "error":
-                                    db.execute("""INSERT OR REPLACE INTO recognition_cache
+                                    db.execute(
+                                        """INSERT OR REPLACE INTO recognition_cache
                                         VALUES(?,?,?,?,?,?,?,?)""",
-                                        (row[1], config, size, mtime, ctime, status, score, boxes))
-                            db.execute("""UPDATE tasks SET processed=processed+?,face=face+?,
+                                        (row[1], config, size, mtime, ctime, status, score, boxes),
+                                    )
+                            db.execute(
+                                """UPDATE tasks SET processed=processed+?,face=face+?,
                                 none=none+?,maybe=maybe+?,error=error+?,cached=cached+?,
                                 current=?,elapsed=? WHERE id=?""",
-                                (len(group), counts["face"], counts["none"], counts["maybe"],
-                                 counts["error"], cached, group[-1][1], monotonic() - start, job))
+                                (
+                                    len(group),
+                                    counts["face"],
+                                    counts["none"],
+                                    counts["maybe"],
+                                    counts["error"],
+                                    cached,
+                                    group[-1][1],
+                                    monotonic() - start,
+                                    job,
+                                ),
+                            )
 
     def list(self):
         with self._db() as db:
@@ -300,7 +357,7 @@ class Tasks:
         for task in tasks:
             for key in ("roots", "excludes", "options"):
                 task[key] = json.loads(task[key])
-            rate = task["processed"] / max(task["elapsed"], .01)
+            rate = task["processed"] / max(task["elapsed"], 0.01)
             task["speed"] = round(rate, 2)
             task["eta"] = round((task["total"] - task["processed"]) / rate) if rate else 0
         return tasks
@@ -319,14 +376,17 @@ class Tasks:
         where, args = self._filter(task_id, status)
         with self._db() as db:
             total = db.execute("SELECT COUNT(*) FROM photos WHERE " + where, args).fetchone()[0]
-            rows = db.execute(f"SELECT {FIELDS} FROM photos WHERE {where} ORDER BY id LIMIT ? OFFSET ?",
-                              (*args, limit, (page - 1) * limit))
+            rows = db.execute(
+                f"SELECT {FIELDS} FROM photos WHERE {where} ORDER BY id LIMIT ? OFFSET ?",
+                (*args, limit, (page - 1) * limit),
+            )
             return {"total": total, "items": [_item(row) for row in rows]}
 
     def get(self, item_id):
         with self._db() as db:
-            row = db.execute(f"SELECT {FIELDS} FROM photos WHERE id=? AND status!='pending'",
-                             (item_id,)).fetchone()
+            row = db.execute(
+                f"SELECT {FIELDS} FROM photos WHERE id=? AND status!='pending'", (item_id,)
+            ).fetchone()
             if not row:
                 raise ValueError("图片尚未识别或不存在")
             return _item(row)
@@ -357,22 +417,34 @@ class Tasks:
                     raise ValueError("请等待扫描完成")
                 if not ids:
                     raise ValueError("请先选择图片")
-                changed = db.executemany("""UPDATE photos SET status=?,manual=?,retry=?,cached=0
+                changed = db.executemany(
+                    """UPDATE photos SET status=?,manual=?,retry=?,cached=0
                     WHERE task=? AND id=? AND (status!='error' OR ?=1)""",
-                    ((status, 1 - retry, retry, job, int(i), retry) for i in ids)).rowcount
+                    ((status, 1 - retry, retry, job, int(i), retry) for i in ids),
+                ).rowcount
                 if not changed:
                     raise ValueError("未找到可操作的图片，异常图片请重新识别")
                 counts = Counter()
                 cached = 0
                 for kind, count, hits in db.execute(
-                        "SELECT status,COUNT(*),SUM(cached) FROM photos WHERE task=? GROUP BY status",
-                        (job,)):
+                    "SELECT status,COUNT(*),SUM(cached) FROM photos WHERE task=? GROUP BY status", (job,)
+                ):
                     counts[kind] = count
                     cached += hits
-                db.execute("""UPDATE tasks SET processed=total-?, face=?, none=?, maybe=?, error=?,
+                db.execute(
+                    """UPDATE tasks SET processed=total-?, face=?, none=?, maybe=?, error=?,
                     cached=?, state=? WHERE id=?""",
-                    (counts["pending"], counts["face"], counts["none"], counts["maybe"],
-                     counts["error"], cached, "running" if retry else "done", job))
+                    (
+                        counts["pending"],
+                        counts["face"],
+                        counts["none"],
+                        counts["maybe"],
+                        counts["error"],
+                        cached,
+                        "running" if retry else "done",
+                        job,
+                    ),
+                )
             if retry:
                 self._start(job)
 
@@ -384,5 +456,12 @@ class Tasks:
                 reason = item["error"]
                 if reason.lstrip().startswith(("=", "+", "-", "@")):
                     reason = "'" + reason
-                writer.writerow([item["path"], LABELS[item["status"]], item["score"],
-                                 "是" if item["manual"] else "否", reason])
+                writer.writerow(
+                    [
+                        item["path"],
+                        LABELS[item["status"]],
+                        item["score"],
+                        "是" if item["manual"] else "否",
+                        reason,
+                    ]
+                )

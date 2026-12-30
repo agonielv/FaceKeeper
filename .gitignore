@@ -8,3 +8,4 @@ build/
 dist/
 *.zip
 .ruff_cache/
+self-test-error.txt

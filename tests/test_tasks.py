@@ -1,10 +1,11 @@
 """Task integration tests. These use real images, the bundled model and a disk DB."""
+
 import csv
-from pathlib import Path
 import sqlite3
-from tempfile import TemporaryDirectory
 import time
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from PIL import Image
 
@@ -36,7 +37,7 @@ class ScanTest(unittest.TestCase):
             if state["state"] in ("done", "error"):
                 self.assertEqual(state["state"], "done", state["message"])
                 return state
-            time.sleep(.03)
+            time.sleep(0.03)
         self.fail("scan did not finish")
 
     def test_recurse_exclude_deduplicate_and_page_results(self):
@@ -45,11 +46,13 @@ class ScanTest(unittest.TestCase):
         bad.write_bytes(b"broken")
         self.image("跳过/b.jpg")
         (self.root / "ignore.txt").write_text("other")
-        job = self.tasks.create([str(self.root), str(self.root / "子目录")],
-                                [str(self.root / "跳过")], self.options)
+        job = self.tasks.create(
+            [str(self.root), str(self.root / "子目录")], [str(self.root / "跳过")], self.options
+        )
         state = self.wait(job)
-        self.assertEqual((state["total"], state["processed"], state["none"], state["error"]),
-                         (2, 2, 1, 1))
+        self.assertEqual(
+            (state["total"], state["processed"], state["none"], state["error"]), (2, 2, 1, 1)
+        )
         page = self.tasks.items(job, "all", 2, 1)
         self.assertEqual(page["total"], 2)
         self.assertEqual(len(page["items"]), 1)
@@ -72,8 +75,10 @@ class ScanTest(unittest.TestCase):
 
     def test_cache_requires_same_bytes_metadata_and_mode(self):
         path = self.image("cache.jpg")
+
         def run(mode="quick"):
             return self.wait(self.tasks.create([str(self.root)], [], {"mode": mode}))
+
         self.assertEqual(run()["cached"], 0)
         self.assertEqual(run()["cached"], 1)
         self.assertEqual(run("standard")["cached"], 0)

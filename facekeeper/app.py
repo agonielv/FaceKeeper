@@ -1,19 +1,20 @@
 """Desktop application services. File mutations must consume a preview once."""
+
 import io
 import json
 import os
 import secrets
 import subprocess
 import sys
-import threading
 import tempfile
+import threading
 from pathlib import Path
 
 from PIL import Image, ImageOps
 
 from . import detect, scrfd
 from .files import Files, rename_plan
-from .tasks import Tasks, EXTENSIONS, ACTIVE
+from .tasks import ACTIVE, EXTENSIONS, Tasks
 
 
 def picker(kind):
@@ -30,11 +31,16 @@ def picker(kind):
 def folder_images(folder, recursive):
     if not folder or not Path(folder).is_dir():
         raise ValueError("请先选择要编号的文件夹")
+
     def fail(exc):
         raise exc
+
     for base, dirs, names in os.walk(Path(folder).resolve(), onerror=fail):
-        dirs[:] = [d for d in dirs if recursive and not (Path(base)/d).is_symlink()
-                   and not os.path.isjunction(Path(base)/d)]
+        dirs[:] = [
+            d
+            for d in dirs
+            if recursive and not (Path(base) / d).is_symlink() and not os.path.isjunction(Path(base) / d)
+        ]
         for name in names:
             path = Path(base) / name
             if path.suffix.lower() in EXTENSIONS and not path.is_symlink() and path.is_file():
@@ -124,8 +130,10 @@ class App:
         return {"token": token, "count": len(entries), "examples": [e[:2] for e in entries[:50]]}
 
     def _start(self, label, count, work):
-        op = self.operation = dict(state="running", label=label, count=count,
-                                   done=0, failed=0, errors=[], current="")
+        op = self.operation = dict(
+            state="running", label=label, count=count, done=0, failed=0, errors=[], current=""
+        )
+
         def run():
             try:
                 work(op)
@@ -135,6 +143,7 @@ class App:
             finally:
                 self.files.close()
                 op["state"] = "done"
+
         threading.Thread(target=run, daemon=False).start()
         return True
 
@@ -143,6 +152,7 @@ class App:
             raise ValueError("预览已失效，请重新确认")
         batch, action, entries = self.plan
         self.plan = None
+
         def apply(op):
             for src, dst, stamp in entries:
                 op["current"] = src
@@ -153,7 +163,10 @@ class App:
                     op["failed"] += 1
                     if len(op["errors"]) < 50:
                         op["errors"].append(f"{src} · {exc}")
-        return self._start({"rename":"重命名", "move":"移动", "copy":"复制"}[action], len(entries), apply)
+
+        return self._start(
+            {"rename": "重命名", "move": "移动", "copy": "复制"}[action], len(entries), apply
+        )
 
     def call(self, name, p):
         if name == "settings":
@@ -187,7 +200,7 @@ class App:
                 self.tasks.export(p["task"], path)
             return path
         with self.lock:
-            if name == "control" and p["action"] in ("pause","stop"):
+            if name == "control" and p["action"] in ("pause", "stop"):
                 return self.tasks.control(p["task"], p["action"])
             self.idle()
             if name == "commit":
@@ -196,9 +209,13 @@ class App:
             if name == "prepare":
                 return self._prepare(p)
             if name == "undo":
+
                 def undo(op):
                     result = self.files.undo(p["batch"])
-                    op.update(done=result["done"], failed=len(result["errors"]), errors=result["errors"][:50])
+                    op.update(
+                        done=result["done"], failed=len(result["errors"]), errors=result["errors"][:50]
+                    )
+
                 return self._start("恢复", 0, undo)
             if name == "create":
                 opts = dict(p["options"])
@@ -220,6 +237,8 @@ class App:
                 if engine is scrfd and not p.get("authorized"):
                     raise ValueError("请确认已具备模型使用授权")
                 if p.get("download"):
-                    return self._start("下载并校验模型", 1, lambda op: (engine.download_model(), op.update(done=1)))
+                    return self._start(
+                        "下载并校验模型", 1, lambda op: (engine.download_model(), op.update(done=1))
+                    )
                 return engine.import_model(p["path"])
             raise ValueError("未知操作")
