@@ -82,9 +82,7 @@ def private_url(server, path):
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         if server.poll() is not None:
-            raise RuntimeError(
-                f"Launcher exited before startup (code {server.returncode})"
-            )
+            raise RuntimeError(f"Launcher exited before startup (code {server.returncode})")
         try:
             url = path.read_text(encoding="utf8").strip()
         except (FileNotFoundError, PermissionError):
@@ -116,19 +114,13 @@ def check_browser(page, server, url, folder, output):
     token = session_token(url)
     diagnostics = []
     page.on("pageerror", lambda e: diagnostics.append(f"JavaScript: {e}"))
-    page.on(
-        "console", lambda m: diagnostics.append(m.text) if m.type == "error" else None
-    )
-    page.on(
-        "requestfailed", lambda r: diagnostics.append(f"{r.resource_type}: {r.failure}")
-    )
+    page.on("console", lambda m: diagnostics.append(m.text) if m.type == "error" else None)
+    page.on("requestfailed", lambda r: diagnostics.append(f"{r.resource_type}: {r.failure}"))
 
     def response(r):
         path = urlsplit(r.url).path
         if r.status >= 400 or path in ("/app.js", "/settings", "/models", "/list"):
-            diagnostics.append(
-                f"{path} HTTP {r.status} {r.headers.get('content-type', '')}"
-            )
+            diagnostics.append(f"{path} HTTP {r.status} {r.headers.get('content-type', '')}")
 
     page.on("response", response)
     page.set_default_timeout(20000)
@@ -154,19 +146,65 @@ def check_browser(page, server, url, folder, output):
             except PlaywrightError:
                 diagnostics.append("Unable to read page text")
         detail = "\n".join([f"{type(exc).__name__}: {exc}", *diagnostics[-12:]])
-        raise RuntimeError(
-            "UI check failed\n" + detail.replace(token, "<session>")
-        ) from None
+        raise RuntimeError("UI check failed\n" + detail.replace(token, "<session>")) from None
+
+
+def check_lifetime(browser, command, folder, root, idle_seconds):
+    """Keep the UI open without timer requests, then close mid-scan and check the DB."""
+    import sqlite3
+    from contextlib import closing
+
+    library = root / "second-session"
+    marker = root / "second-session.txt"
+    server = subprocess.Popen(
+        command + ["--serve"],
+        env={**os.environ, "FACEKEEPER_HOME": str(library), "FACEKEEPER_TEST_URL_FILE": str(marker)},
+        stdout=subprocess.DEVNULL,
+    )
+    page = browser.new_page()
+    try:
+        url = private_url(server, marker)
+        page.set_default_timeout(15000)
+        page.route("**/ping", lambda route: route.abort())
+        page.goto(url, wait_until="domcontentloaded")
+        page.wait_for_function("stream && stream.readyState === 1")
+        page.reload(wait_until="domcontentloaded")
+        page.wait_for_function("stream && stream.readyState === 1")
+        page.wait_for_timeout(idle_seconds * 1000)
+        assert server.poll() is None
+        page.unroute("**/ping")
+        page.evaluate("() => checkService()")
+        page.wait_for_selector("#connection", state="hidden")
+        page.locator("#nav button[data-v=new]").click()
+        page.fill("#roots", str(folder))
+        for n in range(42):
+            shutil.copyfile(folder / "空白.jpg", folder / f"对照图{n}.jpg")
+        page.get_by_role("button", name="开始扫描").click()
+        page.wait_for_selector("progress")
+        before = time.monotonic()
+        page.close()
+        assert server.wait(timeout=13) == 0
+        elapsed = time.monotonic() - before
+        with closing(sqlite3.connect(library / "library.sqlite")) as db:
+            state, total, processed = db.execute("SELECT state,total,processed FROM tasks").fetchone()
+        assert state == "paused" and processed < total
+        print(
+            f"Stayed open for {idle_seconds}s without page pings. Scan paused, exited in {elapsed:.2f}s"
+        )
+    finally:
+        if server.poll() is None:
+            server.terminate()
+            server.wait(timeout=10)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--exe", type=Path, help="Packaged FaceKeeper executable")
-    exe = parser.parse_args().exe
+    parser.add_argument("--idle-seconds", type=int, default=3, help="Seconds to suppress UI pings")
+    args = parser.parse_args()
+    exe = args.exe
     repo = Path(__file__).resolve().parents[1]
-    command = (
-        [str(exe.resolve())] if exe else [sys.executable, str(repo / "launcher.py")]
-    )
+    command = [str(exe.resolve())] if exe else [sys.executable, str(repo / "launcher.py")]
     with TemporaryDirectory(prefix="留颜 # ") as tmp, sync_playwright() as playwright:
         root = Path(tmp)
         folder, output = root / "小鹿", root / "output"
@@ -194,6 +232,7 @@ def main():
             url = private_url(server, url_path)
             page = browser.new_page(viewport={"width": 1200, "height": 790})
             check_browser(page, server, url, folder, output)
+            check_lifetime(browser, command, folder, root, args.idle_seconds)
         finally:
             browser.close()
             if server.poll() is None:

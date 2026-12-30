@@ -166,3 +166,23 @@ class FileSafetyTests(unittest.TestCase):
                 self.apply(src, dst, "move")
         self.assertEqual(src.read_bytes(), b"photo")
         self.assertEqual(dst.read_bytes(), b"photo")
+
+    def test_new_file_id_at_publication_requires_digest_check(self):
+        from facekeeper import files
+
+        src = self.photo()
+        dst = self.root / "out" / src.name
+        stamp = files._stamp
+
+        def removable_id(path):
+            dev, ino, size, modified = stamp(path)
+            return dev, ino + int(path == dst), size, modified
+
+        with (
+            patch.object(files, "_stamp", removable_id),
+            patch.object(files, "_digest", wraps=files._digest) as digest,
+        ):
+            self.apply(src, dst, "copy")
+            self.assertTrue(any(args.args[0] == dst for args in digest.call_args_list))
+            self.assertEqual(src.read_bytes(), dst.read_bytes())
+            self.assertEqual(self.files.undo("batch")["done"], 1)

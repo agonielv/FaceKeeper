@@ -128,3 +128,71 @@ class ScanTest(unittest.TestCase):
         self.assertEqual(self.tasks.list()[0]["state"], "paused")
         self.tasks.control(job, "resume")
         self.assertEqual(self.wait(job)["processed"], 36)
+
+
+def test_cancel_abandons_incomplete_detection_before_next_rotation(tmp_path, monkeypatch):
+    from concurrent.futures import CancelledError
+    from threading import Event
+
+    import pytest
+
+    from facekeeper import detect
+
+    cancel = Event()
+    calls = []
+    real_infer = detect._infer
+
+    def request_pause(*args):
+        result = real_infer(*args)
+        calls.append(1)
+        cancel.set()
+        return result
+
+    image = tmp_path / "large.png"
+    Image.new("RGB", (1400, 960), "blue").save(image)
+    monkeypatch.setattr(detect, "_infer", request_pause)
+    with pytest.raises(CancelledError):
+        detect.detect(image, {"mode": "extreme", "engine": "yunet", "device": "cpu"}, cancel=cancel)
+    assert len(calls) == 1
+
+
+def test_close_releases_blocked_scan_and_resume_retries_pending(tmp_path, monkeypatch):
+    from threading import Event
+
+    from facekeeper import detect
+
+    entered, release = Event(), Event()
+    real_infer = detect._infer
+
+    def stalled_driver(*args):
+        result = real_infer(*args)
+        entered.set()
+        release.wait(6)
+        return result
+
+    image = tmp_path / "blank.png"
+    Image.new("RGB", (200, 200), "blue").save(image)
+    db = str(tmp_path / "test.sqlite")
+    tasks = Tasks(db)
+    monkeypatch.setattr(detect, "_infer", stalled_driver)
+    job = tasks.create([str(tmp_path)], [], {"mode": "fine", "engine": "yunet", "device": "cpu"})
+    try:
+        assert entered.wait(10)
+        start = time.monotonic()
+        tasks.close()
+        assert time.monotonic() - start < 3
+        state = tasks.list()[0]
+        assert (state["state"], state["processed"]) == ("paused", 0)
+    finally:
+        release.set()
+        tasks.close()
+    resumed = Tasks(db)
+    try:
+        resumed.control(job, "resume")
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and resumed.list()[0]["state"] == "running":
+            time.sleep(0.03)
+        state = resumed.list()[0]
+        assert (state["state"], state["none"], state["error"]) == ("done", 1, 0)
+    finally:
+        resumed.close()

@@ -17,17 +17,6 @@ from .files import Files, rename_plan
 from .tasks import ACTIVE, EXTENSIONS, Tasks
 
 
-def picker(kind):
-    # Tk must run on its own main thread. Do not mix it into the HTTP worker.
-    cmd = [sys.executable]
-    if not getattr(sys, "frozen", False):
-        cmd.append(str(Path(__file__).resolve().parent.parent / "launcher.py"))
-    with tempfile.TemporaryDirectory() as tmp:
-        result = Path(tmp) / "path.txt"
-        subprocess.run(cmd + ["--pick", kind, str(result)], timeout=600, check=True)
-        return result.read_text(encoding="utf8")
-
-
 def folder_images(folder, recursive):
     if not folder or not Path(folder).is_dir():
         raise ValueError("请先选择要编号的文件夹")
@@ -63,6 +52,68 @@ class App:
         self.previews = threading.Semaphore(2)
         self.plan = None
         self.operation = {"state": "idle"}
+
+        self._closing = False
+        self._pickers = set()
+        self._worker = None
+
+    def _check_open(self):
+        if self._closing:
+            raise ValueError("留颜正在关闭")
+
+    def _pick(self, kind):
+        # Tk owns a separate main thread. Register each child under the same
+        # lock used for shutdown, then wait without blocking the shutdown path.
+        cmd = [sys.executable]
+        if not getattr(sys, "frozen", False):
+            cmd.append(str(Path(__file__).resolve().parent.parent / "launcher.py"))
+        with tempfile.TemporaryDirectory() as tmp:
+            result = Path(tmp) / "path.txt"
+            with self.lock:
+                self._check_open()
+                child = subprocess.Popen(cmd + ["--pick", kind, str(result)])
+                self._pickers.add(child)
+            try:
+                code = child.wait(timeout=600)
+                if self._closing:
+                    return ""
+                if code:
+                    raise ValueError("无法打开选择窗口，请重试")
+                return result.read_text(encoding="utf8")
+            finally:
+                if child.poll() is None:
+                    child.kill()
+                    child.wait()
+                with self.lock:
+                    self._pickers.discard(child)
+
+    def close(self):
+        """Stop accepting work before releasing the database and instance lock."""
+        with self.lock:
+            if self._closing:
+                return
+            self._closing = True
+            self.plan = None
+            pickers = tuple(self._pickers)
+            worker = self._worker
+        for child in pickers:
+            if child.poll() is None:
+                child.terminate()
+            try:
+                child.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+        try:
+            self.tasks.close()
+        finally:
+            if worker is not None and not worker.daemon:
+                worker.join()
+            self.files.close()
+
+    def busy_files(self):
+        with self.lock:
+            return self.busy() and self._worker is not None and not self._worker.daemon
 
     def busy(self):
         return self.operation["state"] == "running"
@@ -129,7 +180,7 @@ class App:
         self.plan = token, action, entries
         return {"token": token, "count": len(entries), "examples": [e[:2] for e in entries[:50]]}
 
-    def _start(self, label, count, work):
+    def _start(self, label, count, work, *, download=False):
         op = self.operation = dict(
             state="running", label=label, count=count, done=0, failed=0, errors=[], current=""
         )
@@ -144,7 +195,10 @@ class App:
                 self.files.close()
                 op["state"] = "done"
 
-        threading.Thread(target=run, daemon=False).start()
+        # Model downloads publish only verified files by atomic replacement.
+        # A stalled network connection must not keep the process alive.
+        self._worker = threading.Thread(target=run, daemon=download)
+        self._worker.start()
         return True
 
     def _commit(self, token):
@@ -172,6 +226,7 @@ class App:
         if name == "settings":
             file = self.home / "settings.json"
             with self.lock:
+                self._check_open()
                 if "save" in p:
                     tmp = file.with_suffix(".tmp")
                     tmp.write_text(json.dumps(p["save"]), encoding="utf8")
@@ -191,15 +246,18 @@ class App:
         if name == "models":
             return {"yunet": detect.model_info(), "scrfd": scrfd.info()}
         if name == "pick":
-            return picker(p["kind"])
+            return self._pick(p["kind"])
         if name == "export":
-            path = picker("csv")
+            path = self._pick("csv")
             if path:
                 if Path(path).suffix.lower() != ".csv":
                     raise ValueError("请使用 .csv 后缀")
-                self.tasks.export(p["task"], path)
+                with self.lock:
+                    self._check_open()
+                    self.tasks.export(p["task"], path)
             return path
         with self.lock:
+            self._check_open()
             if name == "control" and p["action"] in ("pause", "stop"):
                 return self.tasks.control(p["task"], p["action"])
             self.idle()
@@ -238,7 +296,10 @@ class App:
                     raise ValueError("请确认已具备模型使用授权")
                 if p.get("download"):
                     return self._start(
-                        "下载并校验模型", 1, lambda op: (engine.download_model(), op.update(done=1))
+                        "下载并校验模型",
+                        1,
+                        lambda op: (engine.download_model(), op.update(done=1)),
+                        download=True,
                     )
                 return engine.import_model(p["path"])
             raise ValueError("未知操作")

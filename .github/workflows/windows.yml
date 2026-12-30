@@ -4,6 +4,11 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      licensed_scrfd_test:
+        description: "I have permission to test the official SCRFD detector privately on this runner"
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -37,14 +42,35 @@ jobs:
           $dir = Join-Path $env:RUNNER_TEMP '留颜 # 测试'
           Expand-Archive -LiteralPath 'dist/FaceKeeper-win64.zip' -DestinationPath $dir
           $exe = Join-Path $dir 'FaceKeeper/FaceKeeper.exe'
+          python tools/check_ui.py --exe "$exe" --idle-seconds 50
+      - name: Test SCRFD in a disposable copy only
+        if: inputs.licensed_scrfd_test
+        shell: pwsh
+        timeout-minutes: 8
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          $ErrorActionPreference = "Stop"
+          $dir = Join-Path $env:RUNNER_TEMP '留颜 # 测试'
+          $env:FACEKEEPER_HOME = Join-Path $env:RUNNER_TEMP 'model-check'
+          python -c "from facekeeper import scrfd; scrfd.download_model()"
+          if ($LASTEXITCODE) { exit 1 }
+          $env:SCRFD_TEST_MODEL = Join-Path $env:FACEKEEPER_HOME 'models/det_10g.onnx'
+          python -m pytest -q tests/test_scrfd.py tests/test_detect.py
+          if ($LASTEXITCODE) { exit 1 }
+          Copy-Item -LiteralPath $env:SCRFD_TEST_MODEL -Destination (Join-Path $dir 'FaceKeeper/_internal/facekeeper/models/det_10g.onnx')
+          $exe = Join-Path $dir 'FaceKeeper/FaceKeeper.exe'
+          $test = Start-Process $exe -ArgumentList "--self-test tests/fixtures/astronaut.png --expect-scrfd" -PassThru -Wait
+          if ($test.ExitCode) { throw "SCRFD offline self-test failed" }
           python tools/check_ui.py --exe "$exe"
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push'
         with:
           name: FaceKeeper-win64
           path: dist/FaceKeeper-win64.zip*
           if-no-files-found: error
   publish:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     needs: package
     runs-on: ubuntu-latest
     permissions:

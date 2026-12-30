@@ -5,7 +5,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 import traceback
 import webbrowser
 from pathlib import Path
@@ -41,7 +40,9 @@ def window(url, home):
         for base in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
             edge = Path(os.environ.get(base, "")) / "Microsoft/Edge/Application/msedge.exe"
             if edge.is_absolute() and edge.is_file():
-                subprocess.Popen(
+                from facekeeper.lifetime import EdgeWindow
+
+                process = subprocess.Popen(
                     [
                         str(edge),
                         "--app=" + url,
@@ -50,10 +51,11 @@ def window(url, home):
                         "--disable-sync",
                         "--disable-background-networking",
                         "--disable-background-timer-throttling",
+                        "--disable-backgrounding-occluded-windows",
                         "--window-size=1280,850",
                     ]
                 )
-                return
+                return EdgeWindow(process)
     if not webbrowser.open(url):
         raise RuntimeError("无法打开窗口。请安装 Microsoft Edge 或设置默认浏览器。")
 
@@ -85,7 +87,7 @@ def run(home, mode):
     with instance(home):
         app = App(home)
         with Server(app) as server:
-            threading.Thread(target=server.serve_forever, daemon=True).start()
+            threading.Thread(target=server.serve_forever, args=(0.1,), daemon=True).start()
             try:
                 if mode == "--self-test":
                     import onnxruntime as ort
@@ -128,6 +130,7 @@ def run(home, mode):
                     root.withdraw()
                     root.destroy()
                     return
+                edge = None
                 if mode == "--serve":
                     if url_file := os.environ.get("FACEKEEPER_TEST_URL_FILE"):
                         with open(url_file, "x", encoding="utf8") as output:
@@ -135,14 +138,15 @@ def run(home, mode):
                     else:
                         print(server.url, flush=True)
                 else:
-                    window(server.url, home)
-                while not server.closed.wait(1):
-                    if mode != "--serve" and time.monotonic() - server.touch > 45 and not app.busy():
+                    edge = window(server.url, home)
+                while not server.closed.wait(0.5):
+                    alive = edge.alive() if edge else None
+                    if server.lifetime.expired(alive):
                         break
             finally:
+                server.closed.set()
                 server.shutdown()
-                app.tasks.close()
-                app.files.close()
+                app.close()
 
 
 if __name__ == "__main__":

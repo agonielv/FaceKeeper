@@ -108,3 +108,30 @@ def test_scrfd_with_yunet_recheck(tmp_path, monkeypatch):
     result = detect(PORTRAIT, {"mode": "standard", "engine": "scrfd"})
     assert result["status"] == "face", result
     assert any(x < 0.43 < x + w and y < 0.23 < y + h for x, y, w, h, _ in result["boxes"])
+
+
+@pytest.mark.parametrize("angle", [-45, 45])
+def test_diagonal_recheck_on_distant_face(tmp_path, angle):
+    path = tmp_path / "倾斜人像.png"
+    backdrop = "#c9ab88"
+    with Image.open(PORTRAIT) as portrait:
+        patch = portrait.resize((75, 75)).rotate(
+            angle, Image.Resampling.BILINEAR, expand=True, fillcolor=backdrop
+        )
+    image = Image.new("RGB", (640, 436), backdrop)
+    image.paste(patch, (244 - patch.width // 2, 220 - patch.height // 2))
+    image.save(path)
+
+    options = {"mode": "fine", "engine": "yunet", "device": "cpu"}
+    result = detect(path, options)
+    assert result["status"] == "face", result
+    # Higher review cutoffs must still allow the strong diagonal detection.
+    if angle == 45:
+        assert detect(path, {**options, "review": 0.65})["status"] == "face"
+        assert detect(path, {**options, "threshold": 0.95})["status"] == "maybe"
+    # Project the astronaut's face centre through the fixture's rotation.
+    cx, cy = (227, 210) if angle > 0 else (255, 202)
+    assert any(
+        0 <= x < cx / 640 < x + w <= 1 and 0 <= y < cy / 436 < y + h <= 1
+        for x, y, w, h, _ in result["boxes"]
+    ), result

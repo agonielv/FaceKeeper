@@ -100,7 +100,13 @@ def _verified_copy(src, dst, stamp, digest):
             os.rename(staged, dst)
         else:
             os.link(staged, dst)
-        _verify(dst, target)
+        # Some removable filesystems assign a new file ID on rename. Require
+        # byte-for-byte verification again if the ID changed during publication.
+        published = _stamp(dst)
+        if published != target:
+            if published[0] != target[0] or published[2:] != target[2:] or _digest(dst) != digest:
+                raise ValueError(f"目标文件已变化，保留原文件：{src}")
+            _verify(dst, published)
     finally:
         try:
             if identity and os.path.samestat(identity, staged.lstat()):

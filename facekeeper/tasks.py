@@ -6,10 +6,11 @@ import os
 import sqlite3
 import stat
 from collections import Counter
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future
 from contextlib import closing, contextmanager
 from datetime import datetime
 from itertools import islice
+from queue import SimpleQueue
 from threading import Event, RLock, Thread, current_thread
 from time import monotonic
 
@@ -92,7 +93,7 @@ def _snapshot(path):
     return info.st_size, info.st_mtime_ns, info.st_ctime_ns
 
 
-def _recognize(path, options, previous):
+def _recognize(path, options, previous, cancel):
     from .detect import detect
 
     snapshot = (0, 0, 0)
@@ -100,7 +101,7 @@ def _recognize(path, options, previous):
         snapshot = _snapshot(path)
         if previous and tuple(previous[:3]) == snapshot:
             return (*snapshot, *previous[3:], "", 1)
-        result = detect(path, options)
+        result = detect(path, options, cancel=cancel)
         if _snapshot(path) != snapshot:
             raise ValueError("识别期间图片被修改，请重新识别")
         return (
@@ -113,6 +114,44 @@ def _recognize(path, options, previous):
         )
     except Exception as exc:
         return (*snapshot, "error", 0, "[]", str(exc), 0)
+
+
+@contextmanager
+def _recognizers(workers, options, cancel):
+    """Bounded batches of read-only workers, with no interpreter-exit join hook.
+
+    ThreadPoolExecutor waits at process exit even after shutdown(wait=False).
+    A stalled native decoder must not keep the desktop application alive.
+    """
+    jobs = SimpleQueue()
+
+    def worker():
+        while (job := jobs.get()) is not None:
+            row, result = job
+            if cancel.is_set():
+                result.cancel()
+                continue
+            try:
+                result.set_result(_recognize(row[1], options, row[2:], cancel))
+            except Exception as exc:
+                result.set_exception(exc)
+
+    def recognize(group):
+        pending = [(row, Future()) for row in group]
+        for job in pending:
+            jobs.put(job)
+        return [(row, future.result()) for row, future in pending]
+
+    threads = [Thread(target=worker, daemon=True) for _ in range(workers)]
+    for thread in threads:
+        thread.start()
+    try:
+        yield recognize
+    finally:
+        for _ in threads:
+            jobs.put(None)
+        for thread in threads:
+            thread.join()
 
 
 class Tasks:
@@ -203,8 +242,11 @@ class Tasks:
             for task_id in list(self.live):
                 self.control(task_id, "pause")
             threads = tuple(self.threads)
+        # Allow cooperative cancellation to finish a native pass. Past this
+        # deadline the daemon threads can only finish reading, never commit.
+        deadline = monotonic() + 1.25
         for thread in threads:
-            thread.join()
+            thread.join(timeout=max(0, deadline - monotonic()))
 
     def control(self, task_id, action):
         with self.lock:
@@ -285,14 +327,14 @@ class Tasks:
             options["engine"] = "scrfd" if scrfd.info()["ready"] else "yunet"
         config = json.dumps(
             {
-                "version": 1,
+                "version": 2,
                 "models": [detect.MODEL_SHA256, scrfd.MODEL_SHA256],
                 "options": {k: v for k, v in options.items() if k not in ("workers", "device")},
             },
             sort_keys=True,
         )
         workers = options["workers"]
-        with ThreadPoolExecutor(max_workers=workers) as pool:
+        with _recognizers(workers, options, cancel) as recognize:
             while not cancel.is_set():
                 with self.lock:
                     if cancel.is_set():
@@ -313,8 +355,7 @@ class Tasks:
                 for group in _chunks(rows, workers):
                     if cancel.is_set():
                         return
-                    pending = [(r, pool.submit(_recognize, r[1], options, r[2:])) for r in group]
-                    completed = [(r, future.result()) for r, future in pending]
+                    completed = recognize(group)
                     counts = Counter(out[3] for _, out in completed)
                     cached = sum(out[-1] for _, out in completed)
                     with self.lock:

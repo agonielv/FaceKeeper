@@ -6,6 +6,7 @@ import os
 import tempfile
 import threading
 import urllib.request
+from concurrent.futures import CancelledError
 from functools import lru_cache
 from pathlib import Path
 
@@ -142,7 +143,12 @@ def _infer(frame, model, review, gpu):
         return _infer(frame, model, review, False)
 
 
-def _auxiliary(frame):
+def _checkpoint(cancel):
+    if cancel is not None and cancel.is_set():
+        raise CancelledError()
+
+
+def _auxiliary(frame, cancel):
     """Uncalibrated Haar positives may only keep an item for manual review."""
     if not hasattr(_local, "cascades"):
         classifiers = []
@@ -158,6 +164,7 @@ def _auxiliary(frame):
         _local.cascades = classifiers
     gray = cv2.equalizeHist(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY))
     for classifier, flip in zip([*_local.cascades, _local.cascades[-1]], [False, False, True]):
+        _checkpoint(cancel)
         pixels = cv2.flip(gray, 1) if flip else gray
         for x, y, w, h in classifier.detectMultiScale(pixels, 1.12, 4, minSize=(26, 26)):
             yield (frame.shape[1] - x - w if flip else x, y, w, h, 0.0)
@@ -212,7 +219,33 @@ def _boxes(rows, frame, turns, region, size):
     return mapped
 
 
-def _scan(image, options):
+def _diagonal_boxes(base, angle, model, review, gpu, cancel):
+    """Bound each extra YuNet pass to 640², including the rotated corners."""
+    _checkpoint(cancel)
+    height, width = base.shape[:2]
+    extent = math.ceil((width + height) / math.sqrt(2))
+    side = min(640, extent)
+    matrix = cv2.getRotationMatrix2D((width / 2, height / 2), angle, side / extent)
+    matrix[:, 2] += ((side - width) / 2, (side - height) / 2)
+    frame = cv2.warpAffine(base, matrix, (side, side), borderValue=(128, 128, 128))
+    # Avoid promoting weak responses to the artificial padding edges.
+    rows = _infer(frame, model, max(review, 0.5), gpu and not _gpu_failed.is_set())
+    _checkpoint(cancel)
+    if rows is None:
+        return []
+    inverse = cv2.invertAffineTransform(matrix)
+    mapped = []
+    for row in rows:
+        x, y, w, h = map(float, row[:4])
+        cx, cy = inverse @ (x + w / 2, y + h / 2, 1)
+        if 0 <= cx < width and 0 <= cy < height:
+            # Axis-aligned envelope of the four inverse-transformed corners.
+            dx, dy = abs(inverse[:, :2]) @ (w / 2, h / 2)
+            mapped.append((cx - dx, cy - dy, 2 * dx, 2 * dy, row[-1]))
+    return _boxes(mapped, base, 0, (0, 0, width, height), (width, height))
+
+
+def _scan(image, options, cancel):
     from . import scrfd
 
     engine = options.get("engine", "auto")
@@ -240,21 +273,27 @@ def _scan(image, options):
     model = _model()[1] if use_yunet else None
     if use_yunet and not model:
         raise RuntimeError("YuNet 模型缺失或校验失败，请在模型管理中重新下载或导入")
+    _checkpoint(cancel)
     gpu = use_yunet and options.get("device", "auto") != "cpu" and _gpu()
 
     def passes(frame, index):
         # A 24 MP photo can span dozens of overlapping tiles. Reserve the
         # expensive SCRFD tile sweep for extreme and user-defined modes.
         if use_scrfd and (index == 0 or mode != "fine"):
+            _checkpoint(cancel)
             yield scrfd.detect(frame, threshold=review)
         if use_yunet:
+            _checkpoint(cancel)
             yield _infer(frame, model, review, gpu and not _gpu_failed.is_set())
 
     best = dict(status="none", score=0.0, boxes=[], error="")
     for index, (base, region) in enumerate(_regions(image, scales, tiles)):
+        if index == 0:
+            normal = base
         for turns in range(4 if rotate else 1):
             frame = np.ascontiguousarray(np.rot90(base, turns)) if turns else base
             for rows in passes(frame, index):
+                _checkpoint(cancel)
                 boxes = _boxes(rows, frame, turns, region, image.size)
                 if boxes:
                     score = max(b[4] for b in boxes)
@@ -262,30 +301,43 @@ def _scan(image, options):
                         return dict(status="face", score=score, boxes=boxes, error="")
                     if score > best["score"]:
                         best.update(status="maybe", score=score, boxes=boxes)
+    if mode in ("fine", "extreme"):
+        for angle in (45, -45):
+            boxes = _diagonal_boxes(normal, angle, model, review, gpu, cancel)
+            score = max((b[4] for b in boxes), default=0)
+            if score >= threshold:
+                return {"status": "face", "score": score, "boxes": boxes, "error": ""}
+            if score > best["score"]:
+                best.update(status="maybe", score=score, boxes=boxes)
     if auxiliary and not best["boxes"]:
-        base, region = next(_regions(image, False, False))
+        base, region = normal, (0, 0, *image.size)
         for turns in range(4 if rotate else 1):
             frame = np.ascontiguousarray(np.rot90(base, turns))
-            boxes = _boxes(_auxiliary(frame), frame, turns, region, image.size)
+            boxes = _boxes(_auxiliary(frame, cancel), frame, turns, region, image.size)
             if boxes:
                 best.update(status="maybe", boxes=boxes)
                 break
     return best
 
 
-def detect(path, options=None):
+def detect(path, options=None, *, cancel=None):
     """Return the strongest evidence. Every decoding/inference failure stays in place."""
     try:
+        _checkpoint(cancel)
         with Image.open(path) as image:
             if image.width * image.height > 90_000_000:
                 raise ValueError("图片超过 9000 万像素，为防止内存耗尽请手动检查")
             ImageOps.exif_transpose(image, in_place=True)
-            result = _scan(image, options or {})
+            _checkpoint(cancel)
+            result = _scan(image, options or {}, cancel)
+            _checkpoint(cancel)
             if getattr(image, "is_animated", False) or getattr(image, "n_frames", 1) > 1:
                 # Never infer a multi-frame image is faceless from its first frame.
                 if result["status"] == "none":
                     result["status"] = "maybe"
             return result
+    except CancelledError:
+        raise
     except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as exc:
         return dict(status="error", score=0.0, boxes=[], error=f"图片读取失败：{exc}")
     except Exception as exc:

@@ -3,11 +3,12 @@
 import json
 import secrets
 import threading
-import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 from PIL.Image import DecompressionBombError as ImageError
+
+from .lifetime import WindowLifetime
 
 STATIC = Path(__file__).parent / "web"
 CONTENT = {
@@ -27,7 +28,7 @@ class Server(ThreadingHTTPServer):
         # Browser app launchers can lose fragments. Keep one random path component
         # and never send it to external origins or print it in request logs.
         self.url = f"http://{self.host}/open-{self.token}"
-        self.touch = time.monotonic()
+        self.lifetime = WindowLifetime()
         self.closed = threading.Event()
 
 
@@ -57,6 +58,23 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def events(self):
+        # A single long response is independent of setInterval and machine sleep.
+        # Send a comment periodically so a browser crash also releases the lease.
+        with self.server.lifetime.connected():
+            self.connection.settimeout(5)
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+                self.end_headers()
+                self.wfile.write(b"retry: 1000\ndata: connected\n\n")
+                while not self.server.closed.wait(1):
+                    self.wfile.write(b"data: connected\n\n")
+            except OSError:
+                pass  # Window closed, navigated away or will reconnect.
+
     def do_GET(self):
         if self.headers.get("Host") != self.server.host:
             return self.reply({}, code=403)
@@ -64,6 +82,7 @@ class Handler(BaseHTTPRequestHandler):
         if name.isascii() and secrets.compare_digest(name, "open-" + self.server.token):
             # Serve the script in the same response as the page. Only this bundled
             # script may execute. Never interpolate settings or user data here.
+            self.server.lifetime.touch()
             nonce = secrets.token_urlsafe(24)
             page = (STATIC / "index.html").read_bytes()
             try:
@@ -83,6 +102,12 @@ class Handler(BaseHTTPRequestHandler):
         if name in CONTENT:
             return self.reply((STATIC / name).read_bytes(), CONTENT[name] + "; charset=utf-8")
         parts = name.split("/")
+        if (
+            len(parts) == 2
+            and parts[1] == "events"
+            and secrets.compare_digest(parts[0], self.server.token)
+        ):
+            return self.events()
         if len(parts) == 3 and secrets.compare_digest(parts[0], self.server.token):
             try:
                 return self.reply(
@@ -100,18 +125,22 @@ class Handler(BaseHTTPRequestHandler):
             or not secrets.compare_digest(self.headers.get("X-Session", ""), s.token)
         ):
             return self.reply({}, code=403)
-        s.touch = time.monotonic()
         try:
             size = int(self.headers.get("Content-Length", 0))
             if not 0 < size < 4_000_000:
                 raise ValueError("请求过大")
             p = json.loads(self.rfile.read(size))
             name = self.path[1:]
+            s.lifetime.touch(leaving=name == "detach")
+            if name == "detach":
+                return self.reply(True)
             if name == "exit":
-                if s.app.busy():
+                if s.app.busy_files():
                     raise ValueError("正在处理文件，请稍后退出")
-                self.reply(True)
-                s.closed.set()
+                try:
+                    self.reply(True)
+                finally:
+                    s.closed.set()
                 return
             result = True if name == "ping" else s.app.call(name, p)
         except Exception as exc:

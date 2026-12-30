@@ -108,6 +108,25 @@ const modelFor = (j) => (j.options.engine === "scrfd" ? "SCRFD-10G" : "YuNet");
 const jobTitle = (j) =>
   esc(base(j.roots[0])) + (j.roots.length > 1 ? " 等 " + j.roots.length + " 个文件夹" : "");
 async function api(name, data = {}) {
+  // Only repeat a failed read. A lost reply to a mutation does not mean it failed.
+  const readOnly = ["list", "models", "items", "operation", "history", "ping", "settings"].includes(name)
+    && !data.save;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await request(name, data);
+    } catch (err) {
+      const transient = err instanceof TypeError || err.name === "AbortError";
+      if (!transient) throw err;
+      if (readOnly && !attempt) {
+        await new Promise((resolve) => setTimeout(resolve, 500));
+        continue;
+      }
+      if (!readOnly) throw new Error("未收到本机服务的结果，请先检查任务或恢复记录，再决定是否重试。");
+      throw new Error("暂时无法连接本机服务，正在重连…");
+    }
+  }
+}
+async function request(name, data) {
   // Time out only safe reads. Never automatically retry a file operation.
   const controller = new AbortController();
   const timer = ["list", "models", "settings", "operation", "ping"].includes(name) && !data.save
@@ -124,10 +143,6 @@ async function api(name, data = {}) {
     const result = await r.json();
     if (!r.ok) throw new Error(result.error || "操作未成功，请重试");
     return result;
-  } catch (error) {
-    if (error.name === "AbortError") throw new Error("本机服务响应超时，请重新加载。");
-    if (error instanceof TypeError) throw new Error("无法连接本机服务，请重新打开留颜。");
-    throw error;
   } finally {
     clearTimeout(timer);
   }
@@ -505,6 +520,8 @@ async function handle(action, v) {
     case "exit":
       if (!confirm("退出留颜？进行中的扫描将暂停，下次可继续。")) return;
       await api("exit");
+      exiting = true;
+      stream?.close();
       clearInterval(heartbeat);
       clearInterval(poll);
       document.body.innerHTML = '<div class="empty">已退出留颜，可以关闭窗口。</div>';
@@ -689,7 +706,47 @@ document.addEventListener("keydown", (e) => {
   }
   if (["k", "x"].includes(k)) handle("mark", k === "k" ? "face" : "none").catch((err) => toast(err.message));
 });
-let heartbeat, poll;
+let heartbeat, poll, stream, exiting = false;
+let missed = 0, checking = false, polling = false, lastContact = 0;
+function watchWindow() {
+  if (exiting || !window.EventSource) return;
+  stream?.close();
+  stream = new EventSource("/" + token + "/events");
+  stream.onmessage = stream.onopen = () => {
+    lastContact = Date.now();
+    missed = 0;
+    $("connection").hidden = true;
+  };
+}
+async function checkService() {
+  if (exiting || checking || Date.now() - lastContact < 5000) return;
+  checking = true;
+  try {
+    await api("ping");
+    missed = 0;
+    $("connection").hidden = true;
+    if (stream && stream.readyState === EventSource.CLOSED) watchWindow();
+  } catch {
+    if (!exiting && ++missed >= 2) $("connection").hidden = false;
+  } finally {
+    checking = false;
+  }
+}
+window.addEventListener("pagehide", () => {
+  if (exiting) return;
+  stream?.close();
+  clearInterval(heartbeat);
+  clearInterval(poll);
+  fetch("/detach", {
+    method: "POST", keepalive: true, headers: { "X-Session": token }, body: "{}",
+  }).catch(() => {});
+});
+window.addEventListener("pageshow", (e) => {
+  if (e.persisted) location.reload();
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) checkService();
+});
 async function init() {
   $("nav").innerHTML = Object.keys(nav)
     .map(
@@ -703,14 +760,17 @@ async function init() {
   theme();
   paintHome();
   $("startup").hidden = true;
-  heartbeat = setInterval(() => api("ping").catch(() => toast("连接已断开，请重新打开留颜")), 9000);
+  watchWindow();
+  heartbeat = setInterval(checkService, 9000);
   poll = setInterval(() => {
     if (
-      ["home", "history", "scan"].includes(tab) &&
+      !exiting && !polling && ["home", "history", "scan"].includes(tab) &&
       !$("dialog").open &&
       jobs.some((j) => ["indexing", "running"].includes(j.state))
-    )
-      render().catch((err) => toast(err.message));
+    ) {
+      polling = true;
+      render().catch(() => checkService()).finally(() => { polling = false; });
+    }
   }, 1100);
   // Settings, model status and task history are independent. An unavailable
   // service must not prevent the user from seeing navigation or the workspace.
