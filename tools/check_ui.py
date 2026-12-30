@@ -36,6 +36,9 @@ def verify(page, folder, output):
     original = {p.name: p.read_bytes() for p in folder.iterdir()}
     page.on("dialog", lambda dialog: dialog.accept())
     command("go", "new")
+    if os.environ.get("FACEKEEPER_EXPECT_SCRFD"):
+        page.wait_for_function("models?.scrfd?.bundled === true")
+        page.get_by_text("主模型 · SCRFD-10G").first.wait_for()
     page.fill("#roots", str(folder))
     click("开始扫描")
     page.get_by_text("已完成", exact=True).first.wait_for()

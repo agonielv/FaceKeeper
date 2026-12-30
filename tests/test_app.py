@@ -11,7 +11,26 @@ import pytest
 from PIL import Image
 
 from facekeeper.app import App
-from facekeeper.server import Server
+from facekeeper.server import Handler, Server
+
+
+@pytest.mark.parametrize("fail_on", [1, 2])
+def test_disconnected_window_does_not_trigger_second_response(fail_on):
+    handler = object.__new__(Handler)
+    handler.request_version = "HTTP/1.1"
+    handler.requestline = "POST /detach HTTP/1.1"
+    handler.close_connection = False
+    writes = []
+
+    class ClosingSocket:
+        def write(self, data):
+            writes.append(data)
+            if len(writes) == fail_on:
+                raise BrokenPipeError
+
+    handler.wfile = ClosingSocket()
+    handler.reply(True)
+    assert handler.close_connection and len(writes) == fail_on
 
 
 @pytest.fixture

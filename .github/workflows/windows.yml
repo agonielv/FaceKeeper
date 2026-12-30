@@ -30,39 +30,51 @@ jobs:
           python -m pytest -q
           if ($LASTEXITCODE) { exit 1 }
           ./build.ps1
-      - name: Exercise packaged UI in headless Microsoft Edge
-        shell: pwsh
-        timeout-minutes: 5
-        env:
-          PYTHONUTF8: '1'
+      - name: Unpack the portable build in a Unicode path
         run: |
-          $ErrorActionPreference = "Stop"
           python -m pip install playwright
           if ($LASTEXITCODE) { exit 1 }
           $dir = Join-Path $env:RUNNER_TEMP '留颜 # 测试'
           Expand-Archive -LiteralPath 'dist/FaceKeeper-win64.zip' -DestinationPath $dir
-          $exe = Join-Path $dir 'FaceKeeper/FaceKeeper.exe'
-          python tools/check_ui.py --exe "$exe" --idle-seconds 50
-      - name: Test SCRFD in a disposable copy only
+          "APP_DIR=$dir/FaceKeeper" >> $env:GITHUB_ENV
+      - name: Verify the licensed detector in a disposable copy
         if: inputs.licensed_scrfd_test
-        shell: pwsh
-        timeout-minutes: 8
-        env:
-          PYTHONUTF8: '1'
+        timeout-minutes: 6
         run: |
-          $ErrorActionPreference = "Stop"
-          $dir = Join-Path $env:RUNNER_TEMP '留颜 # 测试'
           $env:FACEKEEPER_HOME = Join-Path $env:RUNNER_TEMP 'model-check'
           python -c "from facekeeper import scrfd; scrfd.download_model()"
           if ($LASTEXITCODE) { exit 1 }
-          $env:SCRFD_TEST_MODEL = Join-Path $env:FACEKEEPER_HOME 'models/det_10g.onnx'
-          python -m pytest -q tests/test_scrfd.py tests/test_detect.py
-          if ($LASTEXITCODE) { exit 1 }
-          Copy-Item -LiteralPath $env:SCRFD_TEST_MODEL -Destination (Join-Path $dir 'FaceKeeper/_internal/facekeeper/models/det_10g.onnx')
-          $exe = Join-Path $dir 'FaceKeeper/FaceKeeper.exe'
+          $model = Join-Path $env:FACEKEEPER_HOME 'models/det_10g.onnx'
+          Copy-Item -LiteralPath $model -Destination (Join-Path $env:APP_DIR '_internal/facekeeper/models/det_10g.onnx')
+          "SCRFD_TEST_MODEL=$model" >> $env:GITHUB_ENV
+          "FACEKEEPER_EXPECT_SCRFD=1" >> $env:GITHUB_ENV
+      - name: Run offline inference in the EXE with both detectors
+        if: inputs.licensed_scrfd_test
+        timeout-minutes: 2
+        run: |
+          $exe = Join-Path $env:APP_DIR 'FaceKeeper.exe'
           $test = Start-Process $exe -ArgumentList "--self-test tests/fixtures/astronaut.png --expect-scrfd" -PassThru -Wait
-          if ($test.ExitCode) { throw "SCRFD offline self-test failed" }
-          python tools/check_ui.py --exe "$exe"
+          if ($test.ExitCode) {
+            if (Test-Path self-test-error.txt) {
+              Get-Content self-test-error.txt -Tail 12 | ForEach-Object { Write-Host "::error::$_" }
+            }
+            throw "SCRFD offline self-test failed (exit $($test.ExitCode))"
+          }
+      - name: Run the detector regression tests with licensed weights
+        if: inputs.licensed_scrfd_test
+        run: |
+          python -m pytest -q tests/test_scrfd.py tests/test_detect.py
+          if ($LASTEXITCODE) {
+            Get-Content .pytest_cache/v/cache/lastfailed | ForEach-Object { Write-Host "::error::$_" }
+            exit 1
+          }
+      - name: Exercise packaged UI in headless Microsoft Edge
+        timeout-minutes: 5
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          $exe = Join-Path $env:APP_DIR 'FaceKeeper.exe'
+          python tools/check_ui.py --exe "$exe" --idle-seconds 50
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push'
         with:

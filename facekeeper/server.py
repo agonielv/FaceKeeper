@@ -55,8 +55,13 @@ class Handler(BaseHTTPRequestHandler):
             "Content-Security-Policy",
             f"default-src 'self'; script-src {scripts}; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         )
-        self.end_headers()
-        self.wfile.write(data)
+        try:
+            self.end_headers()
+            self.wfile.write(data)
+        except (ConnectionError, TimeoutError):
+            # A closing window can drop the socket after sending /detach.
+            # The request already completed. Never try to send a second response.
+            self.close_connection = True
 
     def events(self):
         # A single long response is independent of setInterval and machine sleep.
@@ -143,6 +148,6 @@ class Handler(BaseHTTPRequestHandler):
                     s.closed.set()
                 return
             result = True if name == "ping" else s.app.call(name, p)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - the RPC boundary returns errors to the UI
             return self.reply({"error": str(exc)}, code=400)
         self.reply(result)
