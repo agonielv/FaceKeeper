@@ -9,3 +9,4 @@ dist/
 *.zip
 .ruff_cache/
 self-test-error.txt
+det_10g.onnx

@@ -1,6 +1,8 @@
-"""Optional local test. No model is downloaded or redistributed."""
+"""Offline tests use only local model files. Never modify installed weights."""
 
 import os
+import shutil
+import urllib.request
 from pathlib import Path
 
 import cv2
@@ -8,6 +10,67 @@ import numpy as np
 import pytest
 
 from facekeeper import scrfd
+from facekeeper.detect import detect
+
+
+@pytest.fixture(autouse=True)
+def isolated_bundle(tmp_path, monkeypatch):
+    """Isolate even tests that deliberately corrupt a model after inference."""
+    original = scrfd.BUNDLED
+    monkeypatch.setenv("FACEKEEPER_HOME", str(tmp_path / "用户目录"))
+    monkeypatch.setattr(scrfd, "BUNDLED", tmp_path / "程序" / scrfd.FILENAME)
+    return original
+
+
+@pytest.fixture
+def bundled_model(isolated_bundle):
+    scrfd.BUNDLED.parent.mkdir()
+    if isolated_bundle.is_file():
+        shutil.copyfile(isolated_bundle, scrfd.BUNDLED)
+    elif os.getenv("SCRFD_TEST_MODEL"):
+        # The input may be either the official ZIP or the bare ONNX weights.
+        imported = scrfd.import_model(os.environ["SCRFD_TEST_MODEL"])
+        Path(imported["path"]).replace(scrfd.BUNDLED)
+    else:
+        pytest.skip("需自行提供有权使用的 SCRFD 模型")
+    return scrfd.BUNDLED
+
+
+def test_offline_auto_discovery(bundled_model, monkeypatch):
+    def offline(*args, **kwargs):
+        pytest.fail("检测内置模型不应联网")
+
+    monkeypatch.setattr(urllib.request, "urlopen", offline)
+    info = scrfd.info()
+    assert info["ready"] and info["bundled"]
+    assert Path(info["path"]) == bundled_model
+
+    # Real quick-mode score distinguishes SCRFD from YuNet (~0.94).
+    portrait = Path(__file__).parent / "fixtures" / "astronaut.png"
+    result = detect(portrait, {"engine": "auto", "mode": "quick"})
+    assert result["status"] == "face", result
+    assert result["score"] == pytest.approx(0.83, abs=0.02)
+
+
+def test_bundle_priority_and_integrity(bundled_model):
+    user_model = Path(os.environ["FACEKEEPER_HOME"]) / "models" / scrfd.FILENAME
+    user_model.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(bundled_model, user_model)
+    assert Path(scrfd.info()["path"]) == bundled_model
+
+    # Same file size, different SHA-256. A cached successful load must not
+    # make later invalid weights usable.
+    damaged = bundled_model.with_suffix(".bad")
+    damaged.write_bytes(bytes(scrfd.MODEL_SIZE))
+    damaged.replace(bundled_model)
+    info = scrfd.info()
+    assert info["ready"] and not info["bundled"]
+    assert Path(info["path"]) == user_model
+
+    user_model.unlink()
+    assert not scrfd.info()["ready"]
+    with pytest.raises(RuntimeError):
+        scrfd.detect(np.zeros((320, 320, 3), np.uint8))
 
 
 def test_invalid_model_cannot_be_used(tmp_path, monkeypatch):

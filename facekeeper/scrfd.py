@@ -1,4 +1,4 @@
-"""Optional SCRFD-10G on CPU. No weights or InsightFace code are distributed.
+"""Optional SCRFD-10G on CPU. Accept verified bundled or user-installed weights.
 
 The archive digest comes from the publisher's GitHub release asset metadata:
 https://api.github.com/repos/deepinsight/insightface/releases/tags/model-zoo
@@ -22,6 +22,7 @@ URL = "https://github.com/deepinsight/insightface/releases/download/model-zoo/bu
 ARCHIVE_SIZE = 288621354
 ARCHIVE_SHA256 = "80ffe37d8a5940d59a7384c201a2a38d4741f2f3c51eef46ebb28218a7b0ca2f"
 FILENAME = "det_10g.onnx"
+BUNDLED = Path(__file__).resolve().parent / "models" / FILENAME
 MODEL_SIZE = 16923827
 MODEL_SHA256 = "5838f7fe053675b1c7a08b633df49e7af5495cee0493c7dcf6697200b85b5b91"
 
@@ -39,21 +40,30 @@ def _verified(path, inode, mtime, ctime):
         return data
 
 
+def _resolve():
+    for path in (BUNDLED, _path()):
+        try:
+            st = path.stat()
+            if st.st_size == MODEL_SIZE:
+                data = _verified(path, st.st_ino, st.st_mtime_ns, st.st_ctime_ns)
+                if data:
+                    return path, data
+        except OSError:
+            continue
+    return _path(), None
+
+
 def _model():
-    path = _path()
-    try:
-        st = path.stat()
-        if st.st_size == MODEL_SIZE:
-            return _verified(path, st.st_ino, st.st_mtime_ns, st.st_ctime_ns)
-    except OSError:
-        pass
+    return _resolve()[1]
 
 
 def info():
+    path, data = _resolve()
     return dict(
         name="SCRFD-10G",
-        ready=bool(_model()),
-        path=str(_path()),
+        ready=bool(data),
+        bundled=bool(data) and path == BUNDLED,
+        path=str(path),
         size=MODEL_SIZE,
         sha256=MODEL_SHA256,
         url=URL,

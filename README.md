@@ -82,3 +82,9 @@ python -m pytest -q
 ```
 
 可选 SCRFD 测试需要将 `SCRFD_TEST_MODEL` 指向有权使用的本地模型文件，否则会跳过。构建脚本会执行打包后自检，生成 `dist/FaceKeeper-win64.zip` 和校验文件。[GitHub Actions](https://github.com/agonielv/FaceKeeper/blob/main/.github/workflows/windows.yml) 在主分支推送时构建，推送 `v*` 标签时发布。开发进度见 [PROGRESS.md](https://github.com/agonielv/FaceKeeper/blob/main/PROGRESS.md)。
+
+### 已获授权的离线构建
+
+仅当许可覆盖实际用途时，才可通过 `build.ps1` 的 `-ScrfdModel` 参数提供本地的官方 `det_10g.onnx`。构建脚本校验权重，运行两个模型的 EXE 自检，并生成独立的 `FaceKeeper-win64-SCRFD.zip`。解压后自动模式优先使用包内模型，无需下载或导入。向他人分发还需相应分发权。普通个人照片整理不自动属于非商业研究。官方授权咨询邮箱为 recognition-oss-pack@insightface.ai。
+
+GitHub 的默认构建只内置 YuNet。权重的使用条款与其获取方式无关。

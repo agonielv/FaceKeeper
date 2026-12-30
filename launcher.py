@@ -102,7 +102,20 @@ def run(home, mode):
                         (STATIC / asset).stat().st_size > 200
                         for asset in ("app.js", "style.css", "mark.svg")
                     )
-                    assert detect(sys.argv[2], {"mode": "fine", "device": "cpu"})["status"] == "face"
+                    from facekeeper import scrfd
+
+                    assert (
+                        detect(sys.argv[2], {"mode": "fine", "device": "cpu", "engine": "yunet"})[
+                            "status"
+                        ]
+                        == "face"
+                    )
+                    if "--expect-scrfd" in sys.argv:
+                        assert scrfd.info()["bundled"]
+                        result = detect(sys.argv[2], {"mode": "quick", "engine": "scrfd"})
+                        assert result["status"] == "face", result
+                    else:
+                        assert not scrfd.BUNDLED.exists()
                     from PIL import Image
 
                     blank = home / "无脸.jpg"

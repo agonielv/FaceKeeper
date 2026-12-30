@@ -73,6 +73,7 @@ def test_import_integrity(tmp_path, monkeypatch):
 
 
 def test_explicit_unavailable_engine_fails_closed(tmp_path, monkeypatch):
+    monkeypatch.setattr("facekeeper.scrfd.BUNDLED", tmp_path / "not-bundled.onnx")
     monkeypatch.setenv("FACEKEEPER_HOME", str(tmp_path))
     negative = tmp_path / "negative.png"
     Image.new("RGB", (192, 128), "white").save(negative)

@@ -328,17 +328,19 @@ function modelPage() {
       const m = models[engine],
         s = engine === "scrfd";
       return `<div class="panel">
-   <div class="line"><h2>${m.name} ${s ? "· 优先模型" : "· 内置轻量模型"}</h2><span class="badge ${m.ready ? "face" : "maybe"}">${m.ready ? "已校验" : "未安装或校验失败"}</span></div>
+   <div class="line"><h2>${m.name} ${s ? "· 优先模型" : "· 内置轻量模型"}</h2><span class="badge ${m.ready ? "face" : "maybe"}">${m.bundled ? "内置 · 已校验" : m.ready ? "已校验" : "未安装或校验失败"}</span></div>
    <p>${s ? "自动模式安装后优先使用。除快速模式外，未明确命中时还会使用 YuNet 复检。" : "离线可用。极致模式另有 OpenCV 正脸与侧脸辅助复检。"}</p>
    <p>${s ? "约 17 MB" : "约 227 KB"} · ${esc(m.device)} · ${esc(m.license)}</p>
    <details><summary>本机路径与校验值</summary><p class="path">${esc(m.path)}<br>SHA-256　${esc(m.sha256)}</p></details>
    ${
-     s
+     m.bundled
+       ? '<div class="help">已从程序包加载 SCRFD-10G，自动模式将优先使用，无需联网下载。</div>'
+       : s
        ? `<div class="help">下载官方 buffalo_l.zip 约 289 MB，校验后只保留 det_10g.onnx。也可离线导入这两种文件之一。<br><a href="https://github.com/deepinsight/insightface/tree/master/model_zoo" target="_blank" rel="noreferrer">查看权重授权条款</a></div>
    <div class="section">${check("authorized", "我确认已具备相应模型的使用权限", false)}</div>`
        : ""
    }
-   <div class="row">${btn(m.ready ? "重新下载" : "下载模型", "download", "primary", engine)}${btn("离线导入", "import", "", engine)}</div></div>`;
+   ${m.bundled ? "" : `<div class="row">${btn(m.ready ? "重新下载" : "下载模型", "download", "primary", engine)}${btn("离线导入", "import", "", engine)}</div>`}</div>`;
     })
     .join("");
 }
@@ -616,7 +618,7 @@ async function handle(action, v) {
     }
     case "download":
     case "import": {
-      const authorized = $("authorized").checked;
+      const authorized = $("authorized")?.checked ?? false;
       if (v === "scrfd" && !authorized) throw new Error("请先阅读授权说明并确认具备使用权限");
       const download = action === "download",
         path = download ? "" : await api("pick", { kind: "model" });
