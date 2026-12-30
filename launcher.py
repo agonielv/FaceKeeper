@@ -94,7 +94,7 @@ def run(home, mode):
 
                     ort.disable_telemetry_events()
                     assert "CPUExecutionProvider" in ort.get_available_providers()
-                    with urlopen(server.url.split("#")[0], timeout=5) as r:
+                    with urlopen(server.url, timeout=5) as r:
                         assert b"FaceKeeper" in r.read()
                     from facekeeper.server import STATIC
 
@@ -116,7 +116,11 @@ def run(home, mode):
                     root.destroy()
                     return
                 if mode == "--serve":
-                    print(server.url, flush=True)
+                    if url_file := os.environ.get("FACEKEEPER_TEST_URL_FILE"):
+                        with open(url_file, "x", encoding="utf8") as output:
+                            output.write(server.url)
+                    else:
+                        print(server.url, flush=True)
                 else:
                     window(server.url, home)
                 while not server.closed.wait(1):

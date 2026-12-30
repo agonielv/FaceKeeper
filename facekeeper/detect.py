@@ -108,7 +108,8 @@ def model_info():
         sha256=MODEL_SHA256,
         url=MODEL_URL,
         auxiliary="OpenCV Haar 正脸与侧脸",
-        device="OpenCL GPU" if _gpu() else "CPU",
+        # A graphics driver probe can block. Probe only on the scan worker.
+        device="自动选择 OpenCL 或 CPU",
     )
 
 

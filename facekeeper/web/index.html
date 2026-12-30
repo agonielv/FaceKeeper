@@ -6,7 +6,6 @@
     <title>留颜 · FaceKeeper</title>
     <link rel="icon" href="mark.svg" />
     <link rel="stylesheet" href="style.css" />
-    <script defer src="app.js"></script>
   </head>
   <body>
     <aside>
@@ -25,9 +24,15 @@
           ><button id="theme" data-do="theme" aria-label="切换深浅主题"></button>
         </div>
       </header>
+      <section id="startup" class="panel" role="alert">
+        <h2 id="startup-title">正在打开留颜…</h2>
+        <p id="startup-info">如果一直停留在这里，请完整解压压缩包，保留 _internal 文件夹，并使用新版 Edge。</p>
+        <a href="">重新加载</a>
+      </section>
       <div id="content"></div>
     </main>
     <dialog id="dialog"></dialog>
     <div role="status" id="toast" hidden></div>
+    <!--app-->
   </body>
 </html>

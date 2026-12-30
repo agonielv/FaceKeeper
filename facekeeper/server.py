@@ -1,4 +1,4 @@
-"""Loopback-only desktop UI. The secret is carried in a fragment, never a cookie."""
+"""Loopback-only desktop UI. Open only an authenticated launch URL, without cookies."""
 
 import json
 import secrets
@@ -11,8 +11,6 @@ from PIL.Image import DecompressionBombError as ImageError
 
 STATIC = Path(__file__).parent / "web"
 CONTENT = {
-    "index.html": "text/html",
-    "app.js": "text/javascript",
     "style.css": "text/css",
     "mark.svg": "image/svg+xml",
 }
@@ -26,7 +24,9 @@ class Server(ThreadingHTTPServer):
         self.app = app
         self.token = secrets.token_urlsafe(32)
         self.host = f"127.0.0.1:{self.server_port}"
-        self.url = f"http://{self.host}/#{self.token}"
+        # Browser app launchers can lose fragments. Keep one random path component
+        # and never send it to external origins or print it in request logs.
+        self.url = f"http://{self.host}/open-{self.token}"
         self.touch = time.monotonic()
         self.closed = threading.Event()
 
@@ -39,18 +39,20 @@ class Handler(BaseHTTPRequestHandler):
         super().setup()
         self.connection.settimeout(30)
 
-    def reply(self, data, mime="application/json", code=200):
+    def reply(self, data, mime="application/json", code=200, nonce=None):
         if not isinstance(data, bytes):
             data = json.dumps(data, ensure_ascii=False).encode("utf8")
         self.send_response(code)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Referrer-Policy", "same-origin")
+        self.send_header("Cross-Origin-Resource-Policy", "same-origin")
+        scripts = f"'nonce-{nonce}'" if nonce else "'none'"
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header(
             "Content-Security-Policy",
-            "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+            f"default-src 'self'; script-src {scripts}; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
         )
         self.end_headers()
         self.wfile.write(data)
@@ -58,7 +60,26 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.headers.get("Host") != self.server.host:
             return self.reply({}, code=403)
-        name = self.path[1:] or "index.html"
+        name = self.path[1:]
+        if name.isascii() and secrets.compare_digest(name, "open-" + self.server.token):
+            # Serve the script in the same response as the page. Only this bundled
+            # script may execute. Never interpolate settings or user data here.
+            nonce = secrets.token_urlsafe(24)
+            page = (STATIC / "index.html").read_bytes()
+            try:
+                js = (STATIC / "app.js").read_bytes()
+            except OSError:
+                js = b""  # Leave the built-in recovery panel visible.
+            script = f'<script nonce="{nonce}">'.encode() + js + b"</script>"
+            return self.reply(
+                page.replace(b"<!--app-->", script), "text/html; charset=utf-8", nonce=nonce
+            )
+        if not name or name.startswith("open-"):
+            return self.reply(
+                "启动链接无效。请关闭窗口，重新运行 FaceKeeper.exe。".encode(),
+                "text/plain; charset=utf-8",
+                code=403,
+            )
         if name in CONTENT:
             return self.reply((STATIC / name).read_bytes(), CONTENT[name] + "; charset=utf-8")
         parts = name.split("/")

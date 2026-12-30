@@ -24,3 +24,9 @@
 [Windows 构建和发行](https://github.com/agonielv/FaceKeeper/actions/runs/52789699335) 的 package、publish 均成功。已从 [GitHub Releases](https://github.com/agonielv/FaceKeeper/releases/tag/v0.1.0) 回下载 zip 和校验文件。SHA-256 与附件一致，全部条目的 ZIP 完整性检查通过。压缩包 78,690,356 字节，解压文件合计 210,655,618 字节。已核对 EXE、YuNet、ONNX Runtime 和前端资源。
 
 发布后保留了本地浏览器回归脚本。在已安装开发依赖和系统 Chromium 或 Windows Edge 的环境中，执行 `python -m pip install playwright`、`python tools/check_ui.py`。使用临时目录中的 NASA 公开图片和纯色对照图，自动核对扫描、预览、移动、编号、恢复、主题和退出。Linux Chromium 已运行通过，不需要在用户版安装 Playwright。
+
+## v0.1.1 启动修复
+
+旧版在启动地址丢失片段或模型状态请求异常时会只剩静态框架。已使用旧包脚本重现两种情况，用户设备的具体触发条件未知。改用随机会话路径和随页面发送的脚本，先显示导航与工作台，独立加载设置、任务及模型状态。将显卡探测移到检测线程，启动错误保留重试入口。
+
+Windows 发布检查新增解压成品包、以测试模式启动 EXE、用无头 Edge 验证首页及交互。覆盖模型状态接口异常时的菜单、正常扫描与文件恢复。

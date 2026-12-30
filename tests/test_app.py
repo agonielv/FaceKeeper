@@ -145,3 +145,23 @@ def test_folder_numbering_skips_post_preview_changes(server, tmp_path):
     assert (folder / "新昵称_007.png").read_bytes() == original
     assert not (folder / "新昵称_008.png").exists()
     assert last.read_bytes() == b"replaced after preview"
+
+
+def test_launch_url_works_without_fragment_and_requires_private_path(server):
+    from urllib.parse import urlsplit
+
+    url = urlsplit(server.url)
+    assert not url.fragment
+    document = request(server, url.path[1:])
+    assert b'<script nonce="' in document and b"function init()" in document
+    assert b'id="startup"' in document
+    assert "启动链接无效".encode() in request(server, "", status=403)
+    assert b"function init()" not in request(server, "open-invalid", status=403)
+
+
+def test_models_does_not_probe_graphics_driver_on_start(server, monkeypatch):
+    def unexpected_probe():
+        pytest.fail("OpenCL must be probed only during inference")
+
+    monkeypatch.setattr("facekeeper.detect._gpu", unexpected_probe)
+    assert request(server, "models", {})["yunet"]["ready"]

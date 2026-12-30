@@ -25,6 +25,19 @@ jobs:
           python -m pytest -q
           if ($LASTEXITCODE) { exit 1 }
           ./build.ps1
+      - name: Exercise packaged UI in headless Microsoft Edge
+        shell: pwsh
+        timeout-minutes: 5
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          $ErrorActionPreference = "Stop"
+          python -m pip install playwright
+          if ($LASTEXITCODE) { exit 1 }
+          $dir = Join-Path $env:RUNNER_TEMP '留颜 # 测试'
+          Expand-Archive -LiteralPath 'dist/FaceKeeper-win64.zip' -DestinationPath $dir
+          $exe = Join-Path $dir 'FaceKeeper/FaceKeeper.exe'
+          python tools/check_ui.py --exe "$exe"
       - uses: actions/upload-artifact@v4
         with:
           name: FaceKeeper-win64

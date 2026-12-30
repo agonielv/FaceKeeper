@@ -2,17 +2,22 @@
 
 Run from the repository root with a Python environment containing the app dependencies:
     python tools/check_ui.py
+    python tools/check_ui.py --exe dist/FaceKeeper/FaceKeeper.exe
 The process uses a disposable library and disposable copies of public-domain test data.
 """
 
+import argparse
 import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from urllib.parse import urlsplit
 
 from PIL import Image
+from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
 
@@ -68,32 +73,127 @@ def verify(page, folder, output):
     click("退出程序")
 
 
+def session_token(url):
+    parsed = urlsplit(url)
+    return parsed.path[6:] if parsed.path.startswith("/open-") else parsed.fragment
+
+
+def private_url(server, path):
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        if server.poll() is not None:
+            raise RuntimeError(
+                f"Launcher exited before startup (code {server.returncode})"
+            )
+        try:
+            url = path.read_text(encoding="utf8").strip()
+        except (FileNotFoundError, PermissionError):
+            url = ""
+        if url.startswith("http://127.0.0.1:") and session_token(url):
+            return url
+        time.sleep(0.1)
+    raise RuntimeError("Launcher failed to publish the loopback session in 60 seconds")
+
+
+def check_startup_recovery(page, url):
+    # A failed model status request used to hide all controls indefinitely.
+    def unavailable(route):
+        route.fulfill(status=503, json={"error": "暂时无法读取模型信息"})
+
+    page.route("**/models", unavailable)
+    try:
+        page.goto(url, wait_until="domcontentloaded")
+        page.get_by_text("部分功能未能启动", exact=True).wait_for()
+        assert page.locator("#nav button").count() == 9
+        page.locator("#nav button[data-v=new]").click()
+        page.locator("#roots").wait_for()
+        page.locator("#startup a").wait_for()
+    finally:
+        page.unroute("**/models", unavailable)
+
+
+def check_browser(page, server, url, folder, output):
+    token = session_token(url)
+    diagnostics = []
+    page.on("pageerror", lambda e: diagnostics.append(f"JavaScript: {e}"))
+    page.on(
+        "console", lambda m: diagnostics.append(m.text) if m.type == "error" else None
+    )
+    page.on(
+        "requestfailed", lambda r: diagnostics.append(f"{r.resource_type}: {r.failure}")
+    )
+
+    def response(r):
+        path = urlsplit(r.url).path
+        if r.status >= 400 or path in ("/app.js", "/settings", "/models", "/list"):
+            diagnostics.append(
+                f"{path} HTTP {r.status} {r.headers.get('content-type', '')}"
+            )
+
+    page.on("response", response)
+    page.set_default_timeout(20000)
+    try:
+        check_startup_recovery(page, url)
+        page.goto(url, wait_until="domcontentloaded")
+        # Catch the static-only shell: all three require successful JS initialization.
+        for selector in ("#nav button[data-v=new]", "#theme svg", "#content .hero"):
+            page.locator(selector).first.wait_for(state="visible")
+        verify(page, folder, output)
+        if server.wait(timeout=15):
+            raise RuntimeError(f"Application exit code {server.returncode}")
+    except (
+        PlaywrightError,
+        AssertionError,
+        OSError,
+        RuntimeError,
+        subprocess.TimeoutExpired,
+    ) as exc:
+        if not page.is_closed():
+            try:
+                diagnostics.append(page.locator("body").inner_text(timeout=1500)[:450])
+            except PlaywrightError:
+                diagnostics.append("Unable to read page text")
+        detail = "\n".join([f"{type(exc).__name__}: {exc}", *diagnostics[-12:]])
+        raise RuntimeError(
+            "UI check failed\n" + detail.replace(token, "<session>")
+        ) from None
+
+
 def main():
-    with TemporaryDirectory() as tmp, sync_playwright() as playwright:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--exe", type=Path, help="Packaged FaceKeeper executable")
+    exe = parser.parse_args().exe
+    repo = Path(__file__).resolve().parents[1]
+    command = (
+        [str(exe.resolve())] if exe else [sys.executable, str(repo / "launcher.py")]
+    )
+    with TemporaryDirectory(prefix="留颜 # ") as tmp, sync_playwright() as playwright:
         root = Path(tmp)
         folder, output = root / "小鹿", root / "output"
         folder.mkdir()
         output.mkdir()
-        shutil.copyfile("tests/fixtures/astronaut.png", folder / "人像.png")
+        shutil.copyfile(repo / "tests/fixtures/astronaut.png", folder / "人像.png")
         Image.new("RGB", (480, 320), "#306964").save(folder / "空白.jpg")
         kwargs = (
             {"channel": "msedge"}
             if sys.platform == "win32"
             else {"executable_path": shutil.which("chromium")}
         )
-        browser = playwright.chromium.launch(**kwargs)
+        browser = playwright.chromium.launch(headless=True, **kwargs)
+        url_path = root / "session.txt"
         server = subprocess.Popen(
-            [sys.executable, "launcher.py", "--serve"],
-            env={**os.environ, "FACEKEEPER_HOME": str(root / "library")},
-            stdout=subprocess.PIPE,
-            text=True,
+            command + ["--serve"],
+            env={
+                **os.environ,
+                "FACEKEEPER_HOME": str(root / "library"),
+                "FACEKEEPER_TEST_URL_FILE": str(url_path),
+            },
+            stdout=subprocess.DEVNULL,
         )
         try:
+            url = private_url(server, url_path)
             page = browser.new_page(viewport={"width": 1200, "height": 790})
-            page.set_default_timeout(15000)
-            page.goto(server.stdout.readline().strip(), wait_until="networkidle")
-            verify(page, folder, output)
-            assert server.wait(timeout=10) == 0
+            check_browser(page, server, url, folder, output)
         finally:
             browser.close()
             if server.poll() is None:

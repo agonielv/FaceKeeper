@@ -1,6 +1,6 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
-const token = location.hash.slice(1);
+const token = location.pathname.slice("/open-".length);
 const esc = (v) =>
   String(v ?? "").replace(
     /[<>&"']/g,
@@ -88,8 +88,8 @@ const defaults = {
   auxiliary: false,
   dark: matchMedia("(prefers-color-scheme:dark)").matches,
 };
-let cfg,
-  models,
+let cfg = { ...defaults },
+  models = null,
   jobs = [],
   current,
   tab = "home",
@@ -103,19 +103,34 @@ let cfg,
   toastTimer,
   revision = 0;
 const task = () => jobs.find((j) => j.id === current);
-const modelName = () => (models.scrfd.ready ? "SCRFD-10G" : "YuNet");
+const modelName = () => !models ? "自动选择" : models.scrfd.ready ? "SCRFD-10G" : "YuNet";
 const modelFor = (j) => (j.options.engine === "scrfd" ? "SCRFD-10G" : "YuNet");
 const jobTitle = (j) =>
   esc(base(j.roots[0])) + (j.roots.length > 1 ? " 等 " + j.roots.length + " 个文件夹" : "");
 async function api(name, data = {}) {
-  const r = await fetch("/" + name, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", "X-Session": token },
-    body: JSON.stringify(data),
-  });
-  const result = await r.json();
-  if (!r.ok) throw new Error(result.error || "操作未成功，请重试");
-  return result;
+  // Time out only safe reads. Never automatically retry a file operation.
+  const controller = new AbortController();
+  const timer = ["list", "models", "settings", "operation", "ping"].includes(name) && !data.save
+    ? setTimeout(() => controller.abort(), 8000)
+    : null;
+  try {
+    const r = await fetch("/" + name, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Session": token },
+      body: JSON.stringify(data),
+      signal: controller.signal,
+    });
+    if (r.status === 403) throw new Error("本机连接验证失败，请从 FaceKeeper.exe 重新启动。");
+    const result = await r.json();
+    if (!r.ok) throw new Error(result.error || "操作未成功，请重试");
+    return result;
+  } catch (error) {
+    if (error.name === "AbortError") throw new Error("本机服务响应超时，请重新加载。");
+    if (error instanceof TypeError) throw new Error("无法连接本机服务，请重新打开留颜。");
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 function toast(text) {
   clearTimeout(toastTimer);
@@ -307,6 +322,7 @@ function restore(history) {
  <div class="records section">${history.map((h) => `<div class="record"><div class="glyph">${icon("restore")}</div><div class="info"><b>${actions[h.action]} · ${h.count} 张</b><p>${esc(h.created)}　批次 ${esc(h.batch.slice(0, 7))}</p></div><small>剩余 ${h.remaining} 张</small>${btn(h.remaining ? "撤销本批" : "已恢复", "undo", "", h.batch, !h.remaining)}</div>`).join("") || empty("还没有文件操作", "复制、移动或重命名后可在这里撤销。")}</div>`;
 }
 function modelPage() {
+  if (!models) return empty("正在检查本地模型", "您可以先新建任务或整理文件。");
   return ["scrfd", "yunet"]
     .map((engine) => {
       const m = models[engine],
@@ -344,12 +360,24 @@ function settings() {
 }
 async function render() {
   const rev = ++revision;
-  jobs = await api("list");
+  const updated = await api("list");
   if (rev !== revision) return;
-  if (!task()) current = jobs[0]?.id;
-  $("title").textContent = nav[tab];
+  jobs = updated;
+  return paint();
+}
+function paintHome() {
+  $("content").innerHTML = home();
+  document.querySelector("#nav button").classList.add("current");
+}
+function refreshDevice() {
   $("device").textContent =
     (cfg.engine === "auto" ? modelName() : modelFor({ options: cfg })) + " · 本地推理";
+}
+async function paint() {
+  const rev = revision;
+  if (!task()) current = jobs[0]?.id;
+  $("title").textContent = nav[tab];
+  refreshDevice();
   document.querySelectorAll("#nav button").forEach((b) => b.classList.toggle("current", b.dataset.v === tab));
   let html;
   if (!task() && ["scan", "review"].includes(tab))
@@ -661,9 +689,6 @@ document.addEventListener("keydown", (e) => {
 });
 let heartbeat, poll;
 async function init() {
-  if (!token) throw new Error("请从 FaceKeeper 程序启动");
-  cfg = { ...defaults, ...(await api("settings")) };
-  models = await api("models");
   $("nav").innerHTML = Object.keys(nav)
     .map(
       (key, i) =>
@@ -674,7 +699,8 @@ async function init() {
   $("quit").innerHTML = icon("exit") + "退出程序";
   $("private").insertAdjacentHTML("afterbegin", icon("shield"));
   theme();
-  await render();
+  paintHome();
+  $("startup").hidden = true;
   heartbeat = setInterval(() => api("ping").catch(() => toast("连接已断开，请重新打开留颜")), 9000);
   poll = setInterval(() => {
     if (
@@ -684,6 +710,35 @@ async function init() {
     )
       render().catch((err) => toast(err.message));
   }, 1100);
-  if ((await api("operation")).state === "running") await monitor();
+  // Settings, model status and task history are independent. An unavailable
+  // service must not prevent the user from seeing navigation or the workspace.
+  const local = async (label, fn) => {
+    try {
+      await fn();
+    } catch (error) {
+      startupError(label + "：" + error.message);
+    }
+  };
+  await Promise.all([
+    local("读取设置失败", async () => {
+      cfg = { ...defaults, ...(await api("settings")) };
+      theme();
+      refreshDevice();
+    }),
+    local("检查模型失败", async () => {
+      models = await api("models");
+      refreshDevice();
+      if (tab === "models") await paint();
+    }),
+    local("加载任务失败", () => render()),
+    local("读取操作状态失败", async () => {
+      if ((await api("operation")).state === "running") await monitor();
+    }),
+  ]);
 }
-init().catch((e) => toast(e.message));
+function startupError(message) {
+  $("startup-title").textContent = "部分功能未能启动";
+  $("startup-info").textContent = message;
+  $("startup").hidden = false;
+}
+init().catch((error) => startupError(error.message));
