@@ -18,3 +18,9 @@
 - 在真实 Windows 用户桌面验证文件选择器、Edge 窗口、长路径、移动硬盘与 OpenCL 设备。当前没有 CUDA 版，未提供内存和显存硬限制。
 - 在获得授权的代表性写真样本上对比模型与阈值，重点检查遮挡、侧脸和极小人脸。当前小样本结果见 README。
 - 整理后历史任务保留扫描时的路径。当前建议重扫，新版本可增加路径关联和单张撤销。
+
+## 已发布 v0.1.0
+
+[Windows 构建和发行](https://github.com/agonielv/FaceKeeper/actions/runs/52789699335) 的 package、publish 均成功。已从 [GitHub Releases](https://github.com/agonielv/FaceKeeper/releases/tag/v0.1.0) 回下载 zip 和校验文件。SHA-256 与附件一致，全部条目的 ZIP 完整性检查通过。压缩包 78,690,356 字节，解压文件合计 210,655,618 字节。已核对 EXE、YuNet、ONNX Runtime 和前端资源。
+
+发布后保留了本地浏览器回归脚本。在已安装开发依赖和系统 Chromium 或 Windows Edge 的环境中，执行 `python -m pip install playwright`、`python tools/check_ui.py`。使用临时目录中的 NASA 公开图片和纯色对照图，自动核对扫描、预览、移动、编号、恢复、主题和退出。Linux Chromium 已运行通过，不需要在用户版安装 Playwright。
