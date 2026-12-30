@@ -20,13 +20,11 @@ jobs:
       - name: Check native imports
         run: python -c "import cv2, PIL, pillow_heif, sqlite3, tkinter; print(cv2.__version__)"
       - name: Test and package
-        if: hashFiles('launcher.py') != ''
         run: |
           python -m pytest -q
           if ($LASTEXITCODE) { exit 1 }
           ./build.ps1
       - uses: actions/upload-artifact@v4
-        if: hashFiles('launcher.py') != ''
         with:
           name: FaceKeeper-win64
           path: dist/FaceKeeper-win64.zip*

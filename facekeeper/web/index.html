@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>留颜 · FaceKeeper</title>
+<link rel="icon" href="mark.svg">
+<link rel="stylesheet" href="style.css">
+<script defer src="app.js"></script>
+</head>
+<body>
+<aside>
+  <div class="brand"><img src="mark.svg" alt="" width="43" height="43"><div>留颜<small>FaceKeeper</small></div></div>
+  <nav id="nav"></nav>
+  <div class="bottom"><span id="device"></span><button data-do="exit" id="quit">退出程序</button></div>
+</aside>
+<main>
+  <header><h1 id="title">工作台</h1><div class="row"><span class="private" id="private">仅在本机处理</span><button id="theme" data-do="theme" aria-label="切换深浅主题"></button></div></header>
+  <div id="content"></div>
+</main>
+<dialog id="dialog"></dialog>
+<div role="status" id="toast" hidden></div>
+</body>
+</html>

@@ -1,0 +1,1 @@
+NASA astronaut Eileen Collins, public domain. From [scikit-image v0.22.0](https://github.com/scikit-image/scikit-image/blob/v0.22.0/skimage/data/astronaut.png). [Attribution and licensing](https://github.com/scikit-image/scikit-image/blob/v0.22.0/skimage/data/_fetchers.py#:~:text=def%20astronaut).

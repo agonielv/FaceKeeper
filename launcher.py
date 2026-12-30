@@ -1,0 +1,121 @@
+"""Desktop entry point and Windows release smoke check."""
+import os
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import traceback
+import webbrowser
+from pathlib import Path
+from urllib.request import urlopen
+
+
+def pick(kind):
+    import tkinter as tk
+    from tkinter import filedialog
+    root = tk.Tk()
+    root.withdraw()
+    root.attributes("-topmost", True)
+    if kind == "csv":
+        path = filedialog.asksaveasfilename(parent=root, title="导出报告，请使用新文件名",
+            defaultextension=".csv", filetypes=[("检测报告", "*.csv")])
+    elif kind == "model":
+        path = filedialog.askopenfilename(parent=root, title="选择本地模型",
+            filetypes=[("人脸检测模型", "*.onnx *.zip")])
+    else:
+        path = filedialog.askdirectory(parent=root, title="选择文件夹", mustexist=True)
+    root.destroy()
+    Path(sys.argv[3]).write_text(path or "", encoding="utf8")
+
+
+def window(url, home):
+    if os.name == "nt":
+        for base in ("ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"):
+            edge = Path(os.environ.get(base, "")) / "Microsoft/Edge/Application/msedge.exe"
+            if edge.is_absolute() and edge.is_file():
+                subprocess.Popen([str(edge), "--app="+url, "--user-data-dir="+str(home/"window"),
+                    "--no-first-run", "--disable-sync", "--disable-background-networking",
+                    "--window-size=1280,850"])
+                return
+    if not webbrowser.open(url):
+        raise RuntimeError("无法打开窗口。请安装 Microsoft Edge 或设置默认浏览器。")
+
+
+def instance(home):
+    # Prevent independent processes from recovering each other's running transactions.
+    f = (home / "session.lock").open("a+b")
+    f.seek(0)
+    try:
+        if os.name == "nt":
+            import msvcrt
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        f.close()
+        raise RuntimeError("留颜已在运行。若刚关闭窗口，请稍等片刻再打开。") from None
+    return f
+
+
+def run(home, mode):
+    from facekeeper.app import App
+    from facekeeper.server import Server
+    home.mkdir(exist_ok=True, parents=True)
+    with instance(home):
+        app = App(home)
+        with Server(app) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            try:
+                if mode == "--self-test":
+                    from facekeeper.detect import detect
+                    import onnxruntime as ort
+                    ort.disable_telemetry_events()
+                    assert "CPUExecutionProvider" in ort.get_available_providers()
+                    with urlopen(server.url.split("#")[0], timeout=5) as r:
+                        assert b"FaceKeeper" in r.read()
+                    assert detect(sys.argv[2], {"mode":"fine", "device":"cpu"})["status"] == "face"
+                    from PIL import Image
+                    blank = home / "无脸.jpg"
+                    Image.new("RGB",(240,320)).save(blank)
+                    result = detect(blank, {"mode":"extreme", "device":"cpu"})
+                    assert result["status"] == "none", result
+                    import tkinter
+                    root = tkinter.Tk()
+                    root.withdraw()
+                    root.destroy()
+                    return
+                if mode == "--serve":
+                    print(server.url, flush=True)
+                else:
+                    window(server.url, home)
+                while not server.closed.wait(1):
+                    if mode != "--serve" and time.monotonic() - server.touch > 45 and not app.busy():
+                        break
+            finally:
+                server.shutdown()
+                app.tasks.close()
+                app.files.close()
+
+
+if __name__ == "__main__":
+    mode = sys.argv[1] if len(sys.argv) > 1 else ""
+    try:
+        if mode == "--pick":
+            pick(sys.argv[2])
+        elif mode == "--self-test":
+            with tempfile.TemporaryDirectory() as tmp:
+                os.environ["FACEKEEPER_HOME"] = tmp
+                run(Path(tmp), mode)
+        else:
+            run(Path(os.environ.get("FACEKEEPER_HOME") or Path.home()/".facekeeper"), mode)
+    except Exception as exc:
+        if mode == "--self-test":
+            Path("self-test-error.txt").write_text(traceback.format_exc(), encoding="utf8")
+        elif os.name == "nt" and mode != "--serve":
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(0, str(exc), "留颜 · 无法启动", 16)
+        if sys.stderr is not None:
+            traceback.print_exc()
+        sys.exit(1)
