@@ -105,6 +105,7 @@ let cfg = { ...defaults },
 const task = () => jobs.find((j) => j.id === current);
 const modelName = () => !models ? "自动选择" : models.scrfd.ready ? "SCRFD-10G" : "YuNet";
 const modelFor = (j) => (j.options.engine === "scrfd" ? "SCRFD-10G" : "YuNet");
+const configuredModel = () => cfg.engine === "auto" ? modelName() : modelFor({ options: cfg });
 const jobTitle = (j) =>
   esc(base(j.roots[0])) + (j.roots.length > 1 ? " 等 " + j.roots.length + " 个文件夹" : "");
 async function api(name, data = {}) {
@@ -234,7 +235,7 @@ function newTask() {
  ]
    .map(([k, v]) => check(k, v, cfg[k]))
    .join("")}</div></div>
- <div class="line"><span>主模型 · <b>${cfg.engine === "auto" ? modelName() : modelFor({ options: cfg })}</b>　${cfg.workers} 路并发</span>${link("models", "管理模型", "plain")}</div></div>
+ <div class="line"><span>主模型 · <b id="main-model">${configuredModel()}</b>　<span id="worker-count">${cfg.workers}</span> 路并发</span>${link("models", "管理模型", "plain")}</div></div>
  <div class="line"><span class="muted">仅扫描。完成审核后，再选择复制或移动。</span>${btn(icon("scan") + "开始扫描", "start", "primary")}</div>`;
 }
 function scan() {
@@ -387,8 +388,12 @@ function paintHome() {
   document.querySelector("#nav button").classList.add("current");
 }
 function refreshDevice() {
-  $("device").textContent =
-    (cfg.engine === "auto" ? modelName() : modelFor({ options: cfg })) + " · 本地推理";
+  const model = configuredModel();
+  $("device").textContent = model + " · 本地推理";
+  // A user can open a task while the model hash is still being checked.
+  // Update just the labels so entered paths and mode choices survive.
+  if ($("main-model")) $("main-model").textContent = model;
+  if ($("worker-count")) $("worker-count").textContent = cfg.workers;
 }
 async function paint() {
   const rev = revision;

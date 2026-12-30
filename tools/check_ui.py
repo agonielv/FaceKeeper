@@ -21,7 +21,17 @@ from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import sync_playwright
 
 
-def verify(page, folder, output):
+def wait_until(page, expression):
+    # Poll from the driver. Re-evaluating a predicate inside a page timer can
+    # violate the app's strict script policy if the first check isn't ready.
+    deadline = time.monotonic() + 15
+    while not page.evaluate(expression):
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f"Timed out waiting for {expression}")
+        page.wait_for_timeout(100)
+
+
+def verify(page, folder, output, pending_models):
     def command(name, value):
         page.locator(f'[data-do="{name}"][data-v="{value}"]').first.click()
 
@@ -36,12 +46,20 @@ def verify(page, folder, output):
     original = {p.name: p.read_bytes() for p in folder.iterdir()}
     page.on("dialog", lambda dialog: dialog.accept())
     command("go", "new")
-    if os.environ.get("FACEKEEPER_EXPECT_SCRFD"):
-        page.wait_for_function("models?.scrfd?.bundled === true")
-        page.get_by_text("主模型 · SCRFD-10G").first.wait_for()
     page.fill("#roots", str(folder))
+    # Reproduce a fast click before model verification has returned.
+    assert page.inner_text("#main-model") == "自动选择"
+    pending_models.pop().continue_()
+    page.unroute("**/models")
+    wait_until(page, "models?.yunet?.ready === true")
+    if os.environ.get("FACEKEEPER_EXPECT_SCRFD"):
+        assert page.evaluate("models.scrfd.bundled")
+    expected = "SCRFD-10G" if page.evaluate("models.scrfd.ready") else "YuNet"
+    assert page.inner_text("#main-model") == expected
+    assert page.input_value("#roots") == str(folder)
     click("开始扫描")
-    page.get_by_text("已完成", exact=True).first.wait_for()
+    page.get_by_text("已完成", exact=True).first.wait_for(timeout=60000)
+    assert page.evaluate("task().options.engine") == ("scrfd" if expected == "SCRFD-10G" else "yunet")
     click("审核全部图片")
     page.locator(".photo .face").first.click()
     page.wait_for_selector(".box")
@@ -129,11 +147,13 @@ def check_browser(page, server, url, folder, output):
     page.set_default_timeout(20000)
     try:
         check_startup_recovery(page, url)
+        pending_models = []
+        page.route("**/models", pending_models.append)
         page.goto(url, wait_until="domcontentloaded")
         # Catch the static-only shell: all three require successful JS initialization.
         for selector in ("#nav button[data-v=new]", "#theme svg", "#content .hero"):
             page.locator(selector).first.wait_for(state="visible")
-        verify(page, folder, output)
+        verify(page, folder, output, pending_models)
         if server.wait(timeout=15):
             raise RuntimeError(f"Application exit code {server.returncode}")
     except (
@@ -170,9 +190,9 @@ def check_lifetime(browser, command, folder, root, idle_seconds):
         page.set_default_timeout(15000)
         page.route("**/ping", lambda route: route.abort())
         page.goto(url, wait_until="domcontentloaded")
-        page.wait_for_function("stream && stream.readyState === 1")
+        wait_until(page, "stream && stream.readyState === 1")
         page.reload(wait_until="domcontentloaded")
-        page.wait_for_function("stream && stream.readyState === 1")
+        wait_until(page, "stream && stream.readyState === 1")
         page.wait_for_timeout(idle_seconds * 1000)
         assert server.poll() is None
         page.unroute("**/ping")
@@ -186,7 +206,8 @@ def check_lifetime(browser, command, folder, root, idle_seconds):
         page.wait_for_selector("progress")
         before = time.monotonic()
         page.close()
-        assert server.wait(timeout=13) == 0
+        code = server.wait(timeout=13)
+        assert code == 0, f"Closing the scan window returned exit code {code}"
         elapsed = time.monotonic() - before
         with closing(sqlite3.connect(library / "library.sqlite")) as db:
             state, total, processed = db.execute("SELECT state,total,processed FROM tasks").fetchone()

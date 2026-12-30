@@ -74,7 +74,14 @@ jobs:
           PYTHONUTF8: '1'
         run: |
           $exe = Join-Path $env:APP_DIR 'FaceKeeper.exe'
-          python tools/check_ui.py --exe "$exe" --idle-seconds 50
+          python tools/check_ui.py --exe "$exe" --idle-seconds 50 2>&1 | Tee-Object -Variable check
+          if ($LASTEXITCODE) {
+            $check | Select-Object -First 20 | ForEach-Object {
+              $line = "$_" -replace 'http://127\.0\.0\.1:\d+/\S+', '<session>'
+              Write-Host "::error::$line"
+            }
+            exit 1
+          }
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'push'
         with:
