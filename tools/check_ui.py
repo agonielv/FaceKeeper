@@ -59,10 +59,16 @@ def verify(page, folder, output, pending_models):
     assert page.input_value("#roots") == str(folder)
     click("开始扫描")
     page.get_by_text("已完成", exact=True).first.wait_for(timeout=60000)
-    assert page.evaluate("task().options.engine") == ("scrfd" if expected == "SCRFD-10G" else "yunet")
+    assert page.evaluate("task().options.engine") == (
+        "scrfd" if expected == "SCRFD-10G" else "yunet"
+    )
     click("审核全部图片")
     page.locator(".photo .face").first.click()
     page.wait_for_selector(".box")
+    page.wait_for_selector('.preview img[src*="/full/"]')
+    assert page.locator(".preview img").evaluate(
+        "async img => { await img.decode(); return img.naturalWidth; }"
+    )
     page.keyboard.press("Escape")
     command("filter", "none")
     click("整理未检出图片")
@@ -91,6 +97,14 @@ def verify(page, folder, output, pending_models):
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     command("go", "history")
     click("查看")
+    command("go", "home")
+    click("删除记录")
+    click("取消")
+    page.locator(".record").first.wait_for()
+    click("清除记录")
+    click("确认清除")
+    page.get_by_text("还没有扫描记录", exact=True).wait_for()
+    assert {p.name: p.read_bytes() for p in folder.iterdir()} == original
     click("退出程序")
 
 
@@ -181,7 +195,11 @@ def check_lifetime(browser, command, folder, root, idle_seconds):
     marker = root / "second-session.txt"
     server = subprocess.Popen(
         command + ["--serve"],
-        env={**os.environ, "FACEKEEPER_HOME": str(library), "FACEKEEPER_TEST_URL_FILE": str(marker)},
+        env={
+            **os.environ,
+            "FACEKEEPER_HOME": str(library),
+            "FACEKEEPER_TEST_URL_FILE": str(marker),
+        },
         stdout=subprocess.DEVNULL,
     )
     page = browser.new_page()
@@ -210,7 +228,9 @@ def check_lifetime(browser, command, folder, root, idle_seconds):
         assert code == 0, f"Closing the scan window returned exit code {code}"
         elapsed = time.monotonic() - before
         with closing(sqlite3.connect(library / "library.sqlite")) as db:
-            state, total, processed = db.execute("SELECT state,total,processed FROM tasks").fetchone()
+            state, total, processed = db.execute(
+                "SELECT state,total,processed FROM tasks"
+            ).fetchone()
         assert state == "paused" and processed < total
         print(
             f"Stayed open for {idle_seconds}s without page pings. Scan paused, exited in {elapsed:.2f}s"

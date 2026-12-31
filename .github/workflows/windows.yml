@@ -17,6 +17,8 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - name: Build the native window
+        run: ./desktop/build.ps1
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'

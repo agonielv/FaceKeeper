@@ -1,5 +1,8 @@
 param([string]$ScrfdModel)
 $ErrorActionPreference = "Stop"
+if (!$env:GITHUB_ACTIONS -or !(Test-Path build/window/FaceKeeper.Window.exe)) {
+    ./desktop/build.ps1
+}
 python -m PyInstaller --name FaceKeeper --onedir --windowed --noconfirm --clean `
   --icon facekeeper/web/icon.ico `
   --add-data "facekeeper/web:facekeeper/web" --add-data "facekeeper/models/yunet.onnx:facekeeper/models" `
@@ -15,7 +18,7 @@ Copy-Item README.md dist/FaceKeeper/
 Copy-Item THIRD_PARTY.md dist/FaceKeeper/
 python tools/licenses.py dist/FaceKeeper
 if ($LASTEXITCODE) { throw "Missing license" }
-./desktop/build.ps1
+Copy-Item build/window -Recurse -Destination dist/FaceKeeper/_internal/facekeeper/window
 $checkArgs = "--self-test tests/fixtures/astronaut.png"
 $archive = "dist/FaceKeeper-win64.zip"
 if ($ScrfdModel) {
