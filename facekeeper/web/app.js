@@ -1,5 +1,30 @@
 "use strict";
 const $ = (id) => document.getElementById(id);
+// Only the mapped document in our native window receives this bridge.
+// Requests and JPEGs stay inside the app even when the machine is offline.
+const desktop = location.hostname === "facekeeper.invalid" ? window.chrome.webview : null;
+const pending = new Map();
+const pageId = crypto.randomUUID();
+let sequence = 0;
+desktop?.addEventListener("message", ({ data }) => {
+  const entry = pending.get(data.id);
+  if (!entry) return;
+  pending.delete(data.id);
+  if ("error" in data) entry.reject(new Error(data.error));
+  else entry.resolve(data.value);
+});
+function command(name, data) {
+  return new Promise((resolve, reject) => {
+    const id = pageId + ":" + ++sequence;
+    pending.set(id, { resolve, reject });
+    try {
+      desktop.postMessage(JSON.stringify({ id, name, data }));
+    } catch (err) {
+      pending.delete(id);
+      reject(err);
+    }
+  });
+}
 const token = location.pathname.slice("/open-".length);
 const esc = (v) =>
   String(v ?? "").replace(
@@ -109,6 +134,7 @@ const configuredModel = () => cfg.engine === "auto" ? modelName() : modelFor({ o
 const jobTitle = (j) =>
   esc(base(j.roots[0])) + (j.roots.length > 1 ? " 等 " + j.roots.length + " 个文件夹" : "");
 async function api(name, data = {}) {
+  if (desktop) return command(name, data);
   // Only repeat a failed read. A lost reply to a mutation does not mean it failed.
   const readOnly = ["list", "models", "items", "operation", "history", "ping", "settings"].includes(name)
     && !data.save;
@@ -176,11 +202,19 @@ function theme() {
   $("theme").title = cfg.dark ? "切换浅色" : "切换深色";
   $("theme").setAttribute("aria-label", $("theme").title);
 }
+function clearButton() {
+  const available = jobs.some((j) => ["done", "stopped", "error"].includes(j.state));
+  return btn("清除记录", "clearHistory", "plain", "", !available);
+}
+function deleteButton(j) {
+  if (["running", "indexing"].includes(j.state)) return "";
+  return btn(j.state === "paused" ? "删除任务" : "删除记录", "deleteTask", "plain danger", j.id);
+}
 function record(j) {
   return `<div class="record"><div class="glyph">${icon("folder")}</div>
  <div class="info"><h3 class="truncate" title="${esc(j.roots.join("\n"))}">${jobTitle(j)}</h3><small>${esc(j.created)} · ${modes[j.options.mode][0]} · ${modelFor(j)}</small></div>
  <span>${j.processed} / ${j.total} 张</span><span class="badge ${j.state}">${states[j.state]}</span>
- ${btn("查看", "task", "", j.id)}${j.state === "done" ? btn("审核", "results", "primary", j.id) : ""}</div>`;
+ ${btn("查看", "task", "", j.id)}${j.state === "done" ? btn("审核", "results", "primary", j.id) : ""}${deleteButton(j)}</div>`;
 }
 function records(max = jobs.length) {
   return `<div class="records">${jobs.length ? jobs.slice(0, max).map(record).join("") : empty("还没有扫描记录", "创建第一个任务后，可在这里查看结果与进度。")}</div>`;
@@ -213,14 +247,14 @@ function home() {
      ),
    )
    .join("")}</div>
- <div class="bar"><h2>最近任务</h2>${link("history", "查看全部" + icon("next"), "plain")}</div>${records(4)}`;
+ <div class="bar"><h2>最近任务</h2><div class="row">${clearButton()}${link("history", "查看全部" + icon("next"), "plain")}</div></div>${records(4)}`;
 }
 function newTask() {
   mode = cfg.mode;
   return `<div class="panel"><div class="line"><h2>图片目录</h2>${btn(icon("plus") + "添加文件夹", "pick", "primary", "roots:multi")}</div>
  <p>包含所有子文件夹。可重复添加，或每行粘贴一个完整路径。</p>
  <textarea class="section" id="roots" rows="3" aria-label="图片目录" placeholder="例如 D:\\写真\\小鹿"></textarea>
- <details><summary>排除指定目录</summary><textarea class="section" aria-label="排除目录" id="excludes" placeholder="每行一个完整路径"></textarea>${btn("添加排除目录", "pick", "", "excludes:multi")}</details></div>
+ <details><summary>排除指定目录（可选）</summary><p>跳过所选目录及所有子目录中的图片。只影响本次扫描，不删除文件。</p><textarea class="section" aria-label="排除目录" id="excludes" placeholder="每行一个完整路径"></textarea>${btn("添加排除目录", "pick", "", "excludes:multi")}</details></div>
  <div class="panel"><div class="line"><h2>检测模式</h2>${link("settings", "高级参数", "plain")}</div>
  <div class="modes">${Object.entries(modes)
    .map(([k, [title, sub]]) =>
@@ -249,7 +283,7 @@ function scan() {
  <p>${modes[j.options.mode][0]}模式 · ${modelFor(j)} · ${j.options.workers} 路并发</p>
  ${live ? `<p class="path truncate">${esc(j.current)}</p>` : ""}${j.message ? `<p class="warning path">${esc(j.message)}</p>` : ""}</section>
  <div class="metrics">${["face", "none", "maybe", "error"].map((k) => btn(`<span>${labels[k]}</span><b class="${k}">${j[k]}</b>`, "filter", "", k)).join("")}</div>
- <div class="line"><div class="row">${btn("导出 CSV", "export", "", j.id, !done)}${link("history")}</div>
+ <div class="line"><div class="row">${btn("导出 CSV", "export", "", j.id, !done)}${link("history")}${deleteButton(j)}</div>
  <div class="row">${done ? btn("审核全部图片", "filter", "primary", "all") : `${j.state !== "stopped" ? btn("停止", "control", "danger", "stop") : ""}${btn(live ? "暂停" : "继续扫描", "control", "primary", live ? "pause" : "resume")}`}</div></div>`;
 }
 
@@ -262,6 +296,42 @@ function taskSelect(id, done = false) {
     )
     .join("")}</select>`;
 }
+// Keep spare connections for controls in browser compatibility mode. Limit
+// decoded thumbnails in both modes and discard results for old pages.
+let loading = 0;
+const thumbnails = [];
+const visible = new IntersectionObserver((entries) => {
+  for (const { target, isIntersecting } of entries) {
+    if (!isIntersecting) continue;
+    visible.unobserve(target);
+    thumbnails.push(target);
+  }
+  loadThumbnails();
+}, { rootMargin: "240px" });
+async function showImage(img, full = false) {
+  const id = Number(img.dataset.photo);
+  try {
+    const src = desktop
+      ? await command("picture", { id, full })
+      : "/" + token + (full ? "/full/" : "/thumb/") + id;
+    if (!img.isConnected) return;
+    img.src = src;
+    await img.decode();
+  } catch {
+    if (img.isConnected) img.alt = "无法预览，请检查原文件";
+  }
+}
+function loadThumbnails() {
+  while (loading < 2 && thumbnails.length) {
+    const img = thumbnails.shift();
+    if (!img.isConnected) continue;
+    loading++;
+    showImage(img).finally(() => {
+      loading--;
+      loadThumbnails();
+    });
+  }
+}
 function review(result) {
   images = result.items;
   const j = task(),
@@ -272,7 +342,7 @@ function review(result) {
       (item) => `<div class="photo" id="card${item.id}">
  <input type="checkbox" data-id="${item.id}" aria-label="选择 ${esc(base(item.path))}">
  <button data-do="preview" data-v="${item.id}" title="${esc(item.path + "\n" + item.error)}">
- <img src="/${token}/thumb/${item.id}" loading="lazy" alt="无法预览，原文件可能已移动">
+ <img data-photo="${item.id}" alt="正在加载缩略图">
  <div class="caption"><div class="truncate">${esc(base(item.path))}</div><div class="line">
  <span class="${item.status}">${labels[item.status]}</span><small>${item.manual ? "人工" : item.score ? Math.round(item.score * 100) + "%" : "—"}</small>
  </div></div></button></div>`,
@@ -314,13 +384,14 @@ function preview(id) {
     .join("");
   dialog(
     esc(base(item.path)),
-    `<div class="preview"><img src="/${token}/full/${item.id}" alt="无法预览，文件可能已移动">${boxes}</div>
+    `<div class="preview"><img data-photo="${item.id}" alt="无法预览，文件可能已移动">${boxes}</div>
  <div class="path">${esc(item.path)}</div>
  <p class="${item.status}">${labels[item.status]} · ${esc(item.error || "检测最高置信度 " + (item.score * 100).toFixed(1) + "%")}</p>
  <div class="line section"><div class="row">${btn("← 上一张", "preview", "", images[index - 1]?.id, index === 0)}${btn("下一张 →", "preview", "", images[index + 1]?.id, index === images.length - 1)}</div>
  ${task().state === "done" && item.status !== "error" ? `<div class="row">${btn("保留 K", "mark", "primary", "face")}${btn("筛除 X", "mark", "danger", "none")}</div>` : ""}</div>`,
     true,
   );
+  showImage($("dialog").querySelector(".preview img"), true);
 }
 function rename() {
   const folder = renameSource === "folder";
@@ -416,7 +487,7 @@ async function paint() {
         html = scan();
         break;
       case "history":
-        html = records();
+        html = `<div class="bar"><span class="muted">共 ${jobs.length} 个任务</span>${clearButton()}</div>${records()}`;
         break;
       case "restore":
         html = restore(await api("history"));
@@ -442,7 +513,11 @@ async function paint() {
         break;
       }
     }
-  if (rev === revision) $("content").innerHTML = html;
+  if (rev !== revision) return;
+  visible.disconnect();
+  thumbnails.length = 0;
+  $("content").innerHTML = html;
+  for (const img of document.querySelectorAll(".photo img")) visible.observe(img);
 }
 function go(key) {
   tab = key;
@@ -557,6 +632,35 @@ async function handle(action, v) {
         options,
       });
       return go("scan");
+    }
+    case "deleteTask": {
+      const j = jobs.find((entry) => entry.id === +v);
+      if (!j) return render();
+      dialog(
+        j.state === "paused" ? "删除已暂停的任务？" : "删除这条记录？",
+        `<p class="path">${jobTitle(j)} · ${esc(j.created)}</p>
+         <p>将移除本次扫描进度、检测结果和人工标记，无法恢复。原图和文件恢复记录会保留。</p>
+         <div class="line section">${btn("取消", "close")}${btn("确认删除", "confirmDelete", "danger", j.id)}</div>`,
+      );
+      break;
+    }
+    case "clearHistory":
+      dialog(
+        "清除任务记录？",
+        `<p>将清除工作台和历史任务中所有已完成、已停止和异常任务的记录及审核结果，无法恢复。</p>
+         <p>正在扫描和已暂停的任务、原图、文件恢复记录会保留。</p>
+         <div class="line section">${btn("取消", "close")}${btn("确认清除", "confirmClear", "danger")}</div>`,
+      );
+      break;
+    case "confirmClear":
+    case "confirmDelete": {
+      const all = action === "confirmClear";
+      const result = await api(all ? "clearHistory" : "deleteTask", all ? {} : { task: +v });
+      closeDialog();
+      chosen.clear();
+      images = [];
+      toast(all ? "已清除 " + result.removed + " 条任务记录" : "任务记录已删除，原图已保留");
+      return tab === "scan" ? go("history") : render();
     }
     case "control":
       await api("control", { task: current, action: v });
@@ -717,6 +821,10 @@ function watchWindow() {
   if (exiting || !window.EventSource) return;
   stream?.close();
   stream = new EventSource("/" + token + "/events");
+  stream.onerror = () => {
+    lastContact = 0;
+    checkService();
+  };
   stream.onmessage = stream.onopen = () => {
     lastContact = Date.now();
     missed = 0;
@@ -724,7 +832,7 @@ function watchWindow() {
   };
 }
 async function checkService() {
-  if (exiting || checking || Date.now() - lastContact < 5000) return;
+  if (desktop || exiting || checking || Date.now() - lastContact < 3000) return;
   checking = true;
   try {
     await api("ping");
@@ -738,7 +846,7 @@ async function checkService() {
   }
 }
 window.addEventListener("pagehide", () => {
-  if (exiting) return;
+  if (desktop || exiting) return;
   stream?.close();
   clearInterval(heartbeat);
   clearInterval(poll);
@@ -765,8 +873,10 @@ async function init() {
   theme();
   paintHome();
   $("startup").hidden = true;
-  watchWindow();
-  heartbeat = setInterval(checkService, 9000);
+  if (!desktop) {
+    watchWindow();
+    heartbeat = setInterval(checkService, 2000);
+  }
   poll = setInterval(() => {
     if (
       !exiting && !polling && ["home", "history", "scan"].includes(tab) &&

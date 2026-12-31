@@ -13,6 +13,7 @@ class WindowLifetime:
         self._connections = 0
         self._last = time.monotonic()
         self._seen = False
+        self._missing_since = None
         self._leaving = False
 
     def touch(self, *, leaving=False):
@@ -35,16 +36,22 @@ class WindowLifetime:
 
     def expired(self, window_alive=None):
         with self._lock:
+            now = time.monotonic()
+            if window_alive is not False:
+                self._missing_since = None
+            elif self._missing_since is None:
+                self._missing_since = now
             if self._connections or window_alive:
                 return False
-            # Reload may close the old connection before the new one opens.
-            if self._leaving or window_alive is False:
-                grace = 2
-            elif self._seen:
-                grace = 6
-            else:
-                grace = 90  # first launch, or a browser without EventSource
-            return time.monotonic() - self._last > grace
+            if self._leaving:
+                # Reload may close the old connection before the new one opens.
+                return now - self._last > 2
+            if self._missing_since is not None:
+                # Allow Edge to replace its HWND, even after a long silent period.
+                return now - max(self._last, self._missing_since) > 6
+            # With a forwarded launch we cannot observe the actual window. A
+            # dropped stream alone is not a close signal. Allow heartbeat retries.
+            return now - self._last > (60 if self._seen else 90)
 
 
 class EdgeWindow:
@@ -72,23 +79,33 @@ class EdgeWindow:
         return pid.value == self._process.pid
 
     def alive(self):
+        if self._process.poll() is not None:
+            # A short-lived launcher may have forwarded the URL to another PID.
+            return False if self._handle is not None else None
+        if self._handle is not None and self._owns(self._handle):
+            return True  # A minimized window retains its handle.
+        handle = self._find_window()
+        if handle is not None:
+            self._handle = handle
+            return True
+        # Do not cache a negative result. A replacement window can appear later.
+        return False if self._handle is not None else None
+
+    def _find_window(self):
         import ctypes
 
-        if self._handle is not None:
-            # Minimized windows still have a valid handle.
-            return self._process.poll() is None and self._owns(self._handle)
-        if self._process.poll() is not None:
-            return None  # Edge forwarded the launch to an existing browser.
+        result = None
 
         @self._callback
         def find(handle, unused):
+            nonlocal result
             if self._owns(handle) and self._user.IsWindowVisible(handle):
                 title = ctypes.create_unicode_buffer(256)
                 self._user.GetWindowTextW(handle, title, len(title))
                 if "留颜" in title.value and "FaceKeeper" in title.value:
-                    self._handle = handle
+                    result = handle
                     return False
             return True
 
         self._user.EnumWindows(find, 0)
-        return True if self._handle is not None else None
+        return result

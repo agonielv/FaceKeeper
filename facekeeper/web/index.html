@@ -3,6 +3,7 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'" />
     <title>留颜 · FaceKeeper</title>
     <link rel="icon" href="mark.svg" />
     <link rel="stylesheet" href="style.css" />
@@ -37,6 +38,6 @@
     </main>
     <dialog id="dialog"></dialog>
     <div role="status" id="toast" hidden></div>
-    <!--app-->
+    <script src="app.js"></script>
   </body>
 </html>

@@ -86,6 +86,29 @@ def run(home, mode):
     home.mkdir(exist_ok=True, parents=True)
     with instance(home):
         app = App(home)
+        if os.name == "nt" and mode not in ("--self-test", "--serve", "--browser"):
+            from facekeeper.desktop import run_window
+
+            choice = None
+            try:
+                if run_window(app, home):
+                    return
+                if mode == "--native":
+                    raise RuntimeError("无法启动 WebView2 窗口")
+                import ctypes
+
+                choice = ctypes.windll.user32.MessageBoxW(
+                    0,
+                    "无法启动内置窗口，请检查解压是否完整或安装 Microsoft Edge WebView2 运行时。"
+                    "\n\n是否临时使用浏览器兼容模式？该模式会在本机启动临时服务。",
+                    "留颜 · 窗口启动失败",
+                    0x124,  # MB_YESNO, warning question, default No
+                )
+                if choice != 6:
+                    return
+            finally:
+                if choice != 6:
+                    app.close()
         with Server(app) as server:
             threading.Thread(target=server.serve_forever, args=(0.1,), daemon=True).start()
             try:
@@ -163,7 +186,7 @@ if __name__ == "__main__":
     except Exception as exc:
         if mode == "--self-test":
             Path("self-test-error.txt").write_text(traceback.format_exc(), encoding="utf8")
-        elif os.name == "nt" and mode != "--serve":
+        elif os.name == "nt" and mode not in ("--serve", "--native"):
             import ctypes
 
             ctypes.windll.user32.MessageBoxW(0, str(exc), "留颜 · 无法启动", 16)

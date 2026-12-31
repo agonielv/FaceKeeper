@@ -90,13 +90,18 @@ class Handler(BaseHTTPRequestHandler):
             self.server.lifetime.touch()
             nonce = secrets.token_urlsafe(24)
             page = (STATIC / "index.html").read_bytes()
+            # The desktop uses a static file policy. The compatibility browser
+            # instead uses the per-launch nonce and loopback policy in reply().
+            page = b"\n".join(
+                line for line in page.splitlines() if b'http-equiv="Content-Security-Policy"' not in line
+            )
             try:
                 js = (STATIC / "app.js").read_bytes()
             except OSError:
                 js = b""  # Leave the built-in recovery panel visible.
             script = f'<script nonce="{nonce}">'.encode() + js + b"</script>"
             return self.reply(
-                page.replace(b"<!--app-->", script), "text/html; charset=utf-8", nonce=nonce
+                page.replace(b'<script src="app.js"></script>', script), "text/html; charset=utf-8", nonce=nonce
             )
         if not name or name.startswith("open-"):
             return self.reply(

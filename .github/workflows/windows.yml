@@ -68,7 +68,18 @@ jobs:
             Get-Content .pytest_cache/v/cache/lastfailed | ForEach-Object { Write-Host "::error::$_" }
             exit 1
           }
-      - name: Exercise packaged UI in headless Microsoft Edge
+      - name: Test native Windows UI with networking disabled
+        timeout-minutes: 5
+        env:
+          PYTHONUTF8: '1'
+        run: |
+          $exe = Join-Path $env:APP_DIR 'FaceKeeper.exe'
+          python tools/check_native.py --exe "$exe" 2>&1 | Tee-Object -Variable nativeCheck
+          if ($LASTEXITCODE) {
+            $nativeCheck | Select-Object -First 20 | ForEach-Object { Write-Host "::error::$_" }
+            exit 1
+          }
+      - name: Exercise compatibility UI in headless Microsoft Edge
         timeout-minutes: 5
         env:
           PYTHONUTF8: '1'

@@ -810,3 +810,13 @@ a {
 button {
   transition: border-color 0.14s;
 }
+.record button.danger,
+button.plain.danger {
+  color: var(--red);
+}
+button.plain.danger:hover {
+  background: color-mix(in srgb, var(--red) 8%, var(--panel));
+}
+.record button.danger {
+  margin-left: -6px;
+}

@@ -260,6 +260,13 @@ class App:
             self._check_open()
             if name == "control" and p["action"] in ("pause", "stop"):
                 return self.tasks.control(p["task"], p["action"])
+            if name in ("deleteTask", "clearHistory"):
+                if self.busy_files():
+                    raise ValueError("请等待文件操作完成")
+                self.plan = None
+                if name == "deleteTask":
+                    return self.tasks.delete(p.get("task"))
+                return self.tasks.clear_history()
             self.idle()
             if name == "commit":
                 return self._commit(p["token"])

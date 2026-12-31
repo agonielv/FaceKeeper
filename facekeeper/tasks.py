@@ -187,6 +187,10 @@ class Tasks:
                     path TEXT PRIMARY KEY, config TEXT, size INTEGER,
                     mtime_ns INTEGER, ctime_ns INTEGER, status TEXT, score REAL, boxes TEXT
                 );
+                CREATE TABLE IF NOT EXISTS scan_ids (kind TEXT PRIMARY KEY, last_id INTEGER);
+                INSERT OR IGNORE INTO scan_ids(kind,last_id) VALUES
+                    ('tasks',(SELECT COALESCE(MAX(id),0) FROM tasks)),
+                    ('photos',(SELECT COALESCE(MAX(id),0) FROM photos));
                 UPDATE tasks SET state='paused', current=''
                     WHERE state IN ('running', 'indexing');
             """)
@@ -197,6 +201,16 @@ class Tasks:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA synchronous=NORMAL")
             yield db
+
+    @staticmethod
+    def _reserve_ids(db, kind, count):
+        # Older libraries have INTEGER PRIMARY KEY without AUTOINCREMENT. Keep
+        # monotonic IDs across deletions without rebuilding a large photos table.
+        last = db.execute(
+            "UPDATE scan_ids SET last_id=last_id+? WHERE kind=? RETURNING last_id",
+            (count, kind),
+        ).fetchone()[0]
+        return range(last - count + 1, last + 1)
 
     def create(self, roots, excludes, options):
         roots = _path_list(roots)
@@ -209,9 +223,10 @@ class Tasks:
             with self._db() as db:
                 job = db.execute(
                     """
-                    INSERT INTO tasks(roots,excludes,options,state,created)
-                    VALUES(?,?,?,'indexing',?)""",
+                    INSERT INTO tasks(id,roots,excludes,options,state,created)
+                    VALUES(?,?,?,?,'indexing',?)""",
                     (
+                        self._reserve_ids(db, "tasks", 1)[0],
                         json.dumps(roots),
                         json.dumps(excludes),
                         json.dumps(options),
@@ -266,6 +281,31 @@ class Tasks:
             if state in ACTIVE:
                 self._start(task_id)
 
+    def delete(self, task_id):
+        if type(task_id) is not int or task_id < 1:
+            raise ValueError("无效的任务编号")
+        return self._remove_records(task_id)
+
+    def clear_history(self):
+        return self._remove_records(None)
+
+    def _remove_records(self, task_id):
+        """Remove only scan metadata, under the same lock used by resume and checkpoints."""
+        with self.lock, self._db() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if task_id is None:
+                where, args = "state IN ('done','stopped','error')", ()
+            else:
+                row = db.execute("SELECT state FROM tasks WHERE id=?", (task_id,)).fetchone()
+                if not row:
+                    raise ValueError("任务不存在或已删除")
+                if row["state"] not in ("done", "stopped", "error", "paused"):
+                    raise ValueError("请先暂停或停止正在扫描的任务")
+                where, args = "id=?", (task_id,)
+            db.execute(f"DELETE FROM photos WHERE task IN (SELECT id FROM tasks WHERE {where})", args)
+            count = db.execute(f"DELETE FROM tasks WHERE {where}", args).rowcount
+            return {"removed": count}
+
     def _run(self, job, cancel):
         with self.lock:
             if cancel.is_set():
@@ -288,9 +328,11 @@ class Tasks:
                         if cancel.is_set():
                             return
                         with self._db() as db:
+                            ids = self._reserve_ids(db, "photos", len(group))
                             inserted = db.executemany(
-                                "INSERT OR IGNORE INTO photos(task,path,root) VALUES(?,?,?)",
-                                ((job, path, root) for path, root in group),
+                                "INSERT INTO photos(id,task,path,root) VALUES(?,?,?,?) "
+                                "ON CONFLICT(task,path) DO NOTHING",
+                                ((ident, job, path, root) for ident, (path, root) in zip(ids, group)),
                             ).rowcount
                             db.execute(
                                 """UPDATE tasks SET total=total+?, elapsed=?, current=?
@@ -416,6 +458,7 @@ class Tasks:
             raise ValueError("页码或每页数量无效")
         where, args = self._filter(task_id, status)
         with self._db() as db:
+            db.execute("BEGIN")  # Count and page must come from the same snapshot.
             total = db.execute("SELECT COUNT(*) FROM photos WHERE " + where, args).fetchone()[0]
             rows = db.execute(
                 f"SELECT {FIELDS} FROM photos WHERE {where} ORDER BY id LIMIT ? OFFSET ?",
