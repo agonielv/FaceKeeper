@@ -151,6 +151,7 @@ def main(exe):
         env = {
             **os.environ,
             "FACEKEEPER_HOME": str(home),
+            "FACEKEEPER_WINDOW_TEST": "1",
             "WEBVIEW2_USER_DATA_FOLDER": str(root / "profile"),
             "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS": f"--remote-debugging-port={port} --remote-debugging-address=127.0.0.1",
         }

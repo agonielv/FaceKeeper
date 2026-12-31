@@ -19,6 +19,11 @@ sealed class DesktopWindow : Form
     readonly WebView2 view = new WebView2 { Dock = DockStyle.Fill };
     readonly StreamWriter output = new StreamWriter(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
     bool ready;
+    static readonly bool Testing = Environment.GetEnvironmentVariable("FACEKEEPER_WINDOW_TEST") == "1";
+    static void Report(string message)
+    {
+        if (Testing) Console.Error.WriteLine(message);
+    }
 
     [DllImport("user32.dll")]
     static extern bool SetProcessDPIAware();
@@ -27,13 +32,14 @@ sealed class DesktopWindow : Form
     static int Main()
     {
         try {
+            Report("Starting window");
             SetProcessDPIAware();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.Run(new DesktopWindow());
             return 0;
         } catch (Exception e) {
-            Console.Error.WriteLine(e.GetType().Name);
+            Report(e.ToString());
             return 1;
         }
     }
@@ -58,10 +64,12 @@ sealed class DesktopWindow : Form
         try {
             var folder = AppDomain.CurrentDomain.BaseDirectory;
             CoreWebView2Environment.SetLoaderDllFolderPath(folder);
+            Report("Loading WebView2");
             var env = await CoreWebView2Environment.CreateAsync(null, Environment.GetCommandLineArgs()[1]);
+            Report("Runtime " + env.BrowserVersionString);
             await view.EnsureCoreWebView2Async(env);
             var web = view.CoreWebView2;
-            web.Settings.AreDevToolsEnabled = false;
+            web.Settings.AreDevToolsEnabled = Testing;
             web.Settings.AreDefaultContextMenusEnabled = false;
             web.Settings.IsStatusBarEnabled = false;
             web.Settings.AreBrowserAcceleratorKeysEnabled = false;
@@ -74,13 +82,16 @@ sealed class DesktopWindow : Form
                     try { Process.Start(LicenseUrl); } catch (System.ComponentModel.Win32Exception) { }
             };
             web.WindowCloseRequested += (s, e) => Close();
-            web.NavigationCompleted += (s, e) => { if (!e.IsSuccess && !ready) Close(); };
+            web.NavigationCompleted += (s, e) => {
+                Report("Document " + e.WebErrorStatus);
+                if (!e.IsSuccess && !ready) Close();
+            };
             web.WebMessageReceived += (s, e) => {
                 if (e.Source != Page || web.Source != Page) return;
                 string line = e.TryGetWebMessageAsString();
                 if (line == null || line.IndexOfAny(new[] { '\r', '\n' }) >= 0) return;
                 try {
-                    if (!ready) { output.WriteLine("ready"); ready = true; }
+                    if (!ready) { Report("Message received"); output.WriteLine("ready"); ready = true; }
                     output.WriteLine(line);
                 } catch (IOException) { Close(); }
             };
@@ -94,7 +105,7 @@ sealed class DesktopWindow : Form
                 }
             }
         } catch (Exception e) {
-            Console.Error.WriteLine(e.GetType().Name);
+            Report(e.ToString());
         }
         if (!IsDisposed) Close();
     }

@@ -1,6 +1,7 @@
 """Windows WebView2 host. The only transport is the child process's private pipes."""
 
 import base64
+import os
 import json
 import subprocess
 import threading
@@ -57,12 +58,20 @@ def run_window(app, home):
     """Return false only if the native UI could not initialize."""
     if not WINDOW.is_file():
         return False
+    # Never let diagnostics fill an unread pipe and block the window.
+    if os.getenv("FACEKEEPER_WINDOW_TEST") == "1":
+        with (home / "window-startup.log").open("wb") as log:
+            return _launch(app, home, log)
+    return _launch(app, home, subprocess.DEVNULL)
+
+
+def _launch(app, home, diagnostics):
     try:
         child = subprocess.Popen(
             [str(WINDOW), str(home / "webview")],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            stderr=diagnostics,
             creationflags=subprocess.CREATE_NO_WINDOW,
         )
     except OSError:
@@ -86,9 +95,4 @@ def run_window(app, home):
                     child.wait(timeout=2)
                 except subprocess.TimeoutExpired:
                     child.kill()
-        if not ready and child.poll() is not None:
-            reason = child.stderr.read(2048).decode("utf8", "replace")
-            (home / "window-startup.log").write_text(
-                f"WebView2 ({child.returncode}) {reason}", encoding="utf8"
-            )
         return ready
