@@ -1,5 +1,6 @@
 """Quick isolated initialization check for the Windows build host."""
 
+import ctypes
 import os
 import socket
 import subprocess
@@ -42,6 +43,21 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
             except OSError:
                 pass
             time.sleep(0.4)
+        if not connected and proc.poll() is None:
+            user = ctypes.windll.user32
+
+            @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+            def inspect_window(hwnd, _):
+                pid = ctypes.c_uint32()
+                handle = ctypes.c_void_p(hwnd)
+                user.GetWindowThreadProcessId(handle, ctypes.byref(pid))
+                if proc.pid == pid.value and user.IsWindowVisible(handle):
+                    title = ctypes.create_unicode_buffer(240)
+                    user.GetWindowTextW(handle, title, len(title))
+                    print(f"::notice::Window title {title.value}")
+                return True
+
+            user.EnumWindows(inspect_window, 0)
         try:
             out, err = proc.communicate(b"quit\n", timeout=3)
         except subprocess.TimeoutExpired:
@@ -52,6 +68,8 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
         )
         for line in err.decode(errors="replace").splitlines()[:12]:
             print("::notice::" + line)
+        if not connected and not out.startswith(b"ready"):
+            raise RuntimeError("The desktop window did not start")
     finally:
         if proc.poll() is None:
             proc.terminate()

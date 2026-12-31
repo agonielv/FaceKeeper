@@ -33,10 +33,13 @@ sealed class DesktopWindow : Form
     {
         try {
             Report("Starting window");
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
             SetProcessDPIAware();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
-            Application.Run(new DesktopWindow());
+            var window = new DesktopWindow();
+            Report("Window initialized");
+            Application.Run(window);
             return 0;
         } catch (Exception e) {
             Report(e.ToString());
@@ -60,6 +63,7 @@ sealed class DesktopWindow : Form
 
     protected override async void OnShown(EventArgs args)
     {
+        Report("Window shown");
         base.OnShown(args);
         try {
             var folder = AppDomain.CurrentDomain.BaseDirectory;
