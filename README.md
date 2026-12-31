@@ -91,7 +91,7 @@ python -m pytest -q
 .\build.ps1
 ```
 
-打包脚本使用 Windows 自带的 .NET Framework 编译器，首次构建从 NuGet 下载并校验 WebView2 SDK。在桌面窗口内测试成品可安装 Playwright 后运行 `python tools/check_native.py --exe dist/FaceKeeper/FaceKeeper.exe`。仅测试进程临时启用调试端口。
+打包脚本使用 Windows 自带的 .NET Framework 编译器，首次构建从 NuGet 下载并校验 WebView2 SDK。在桌面窗口内测试成品可运行 `python tools/check_native.py --exe dist/FaceKeeper/FaceKeeper.exe`。此检查使用临时副本和独立资料库，并在窗口内禁用网络。
 
 可选 SCRFD 测试需要将 `SCRFD_TEST_MODEL` 指向有权使用的本地模型文件，否则会跳过。构建脚本会执行打包后自检，生成 `dist/FaceKeeper-win64.zip` 和校验文件。[GitHub Actions](https://github.com/agonielv/FaceKeeper/blob/main/.github/workflows/windows.yml) 在主分支推送时构建，推送 `v*` 标签时发布。开发进度见 [PROGRESS.md](https://github.com/agonielv/FaceKeeper/blob/main/PROGRESS.md)。
 

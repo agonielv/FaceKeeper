@@ -73,7 +73,7 @@ sealed class DesktopWindow : Form
             Report("Runtime " + env.BrowserVersionString);
             await view.EnsureCoreWebView2Async(env);
             var web = view.CoreWebView2;
-            web.Settings.AreDevToolsEnabled = Testing;
+            web.Settings.AreDevToolsEnabled = false;
             web.Settings.AreDefaultContextMenusEnabled = false;
             web.Settings.IsStatusBarEnabled = false;
             web.Settings.AreBrowserAcceleratorKeysEnabled = false;
@@ -86,9 +86,17 @@ sealed class DesktopWindow : Form
                     try { Process.Start(LicenseUrl); } catch (System.ComponentModel.Win32Exception) { }
             };
             web.WindowCloseRequested += (s, e) => Close();
-            web.NavigationCompleted += (s, e) => {
+            web.NavigationCompleted += async (s, e) => {
                 Report("Document " + e.WebErrorStatus);
-                if (!e.IsSuccess && !ready) Close();
+                if (!e.IsSuccess && !ready) { Close(); return; }
+                if (Testing) {
+                    try {
+                        await web.CallDevToolsProtocolMethodAsync("Network.enable", "{}");
+                        await web.CallDevToolsProtocolMethodAsync("Network.emulateNetworkConditions",
+                            @"{""offline"":true,""latency"":0,""downloadThroughput"":0,""uploadThroughput"":0}");
+                        Report("Offline mode requested");
+                    } catch (Exception issue) { Report(issue.ToString()); }
+                }
             };
             web.WebMessageReceived += (s, e) => {
                 if (e.Source != Page || web.Source != Page) return;

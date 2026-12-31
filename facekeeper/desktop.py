@@ -1,8 +1,8 @@
 """Windows WebView2 host. The only transport is the child process's private pipes."""
 
 import base64
-import os
 import json
+import os
 import subprocess
 import threading
 from pathlib import Path
